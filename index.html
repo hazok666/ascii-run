@@ -22,7 +22,7 @@
 <canvas id="c"></canvas>
 <script>
 'use strict';
-const GAME_VERSION = 'v104';
+const GAME_VERSION = 'v105';
 let GREEN = false; try { GREEN = localStorage.getItem('ar_green') === '1'; } catch (e) {}   // SETTINGS: phosphor green or white characters
 let INK = '#fff', INK_RGB = [255, 255, 255];
 function setInk() { INK = GREEN ? '#86e063' : '#fff'; INK_RGB = GREEN ? [134, 224, 99] : [255, 255, 255]; }
@@ -797,7 +797,19 @@ AU.on = true;
 AU.vol = { music: 10, sfx: 10 };
 try { AU.vol.music = +(localStorage.getItem('ar_vm') ?? 10); AU.vol.sfx = +(localStorage.getItem('ar_vs') ?? 10); } catch (e) {}
 
+function iosAudioSession() {   // iOS: treat the page as media playback so the silent switch doesn't mute Web Audio
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  try {
+    if (AU.keep) { AU.keep.play().catch(() => {}); return; }
+    const n = 800, b = new Uint8Array(44 + n * 2), v = new DataView(b.buffer), w = (o, t) => { for (let i = 0; i < t.length; i++) b[o + i] = t.charCodeAt(i); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+    const a = AU.keep = new Audio('data:audio/wav;base64,' + btoa(String.fromCharCode.apply(null, b)));
+    a.loop = true; a.volume = 0.01; a.setAttribute('playsinline', ''); a.play().catch(() => {});
+  } catch (e) {}
+}
 function audioUnlock() {
+  iosAudioSession();
   if (AU.ctx) { if (AU.ctx.state === 'suspended') AU.ctx.resume(); return; }
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
@@ -4067,7 +4079,8 @@ function showErr(e) {   // a crash must never freeze the game silently: show it 
   d.textContent = 'ERROR ' + GAME_VERSION + ' ' + state + '\n' + (e && e.stack ? e.stack : e).toString().slice(0, 600);
   document.body.appendChild(d); setTimeout(() => { d.remove(); errShown = false; }, 8000);
 }
-window.addEventListener('error', ev => showErr(ev.error || ev.message));
+window.addEventListener('error', ev => showErr(ev.error || ((ev.message || 'error') + ' @' + String(ev.filename || '').split('/').pop() + ':' + ev.lineno + ':' + ev.colno)));
+window.addEventListener('unhandledrejection', ev => showErr('promise: ' + (ev.reason && (ev.reason.stack || ev.reason.message) || ev.reason)));
 function frame(now) {
   requestAnimationFrame(frame);
   try {
