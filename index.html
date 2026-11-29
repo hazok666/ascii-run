@@ -872,6 +872,23 @@ function tone(type, freq, t0, dur, vol, bus, slideTo) {
   o.connect(g); g.connect(bus || AU.sfx);
   o.start(t0); o.stop(t0 + dur + 0.08);
 }
+function padTone(type, freq, t0, dur, vol, bus) {   // strings: two detuned saws through a low-pass, slow attack and release, plus an echo send
+  const c = AU.ctx, g = c.createGain(), f = c.createBiquadFilter();
+  f.type = 'lowpass'; f.frequency.value = 1900; f.Q.value = 0.4;
+  g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.55, dur * 0.4));
+  g.gain.setValueAtTime(vol, Math.max(t0 + 0.6, t0 + dur - 0.5)); g.gain.linearRampToValueAtTime(0, t0 + dur + 0.35);
+  for (const dt of [-7, 7]) { const o = c.createOscillator(); o.type = type; o.frequency.value = freq; o.detune.value = dt; o.connect(f); o.start(t0); o.stop(t0 + dur + 0.5); }
+  f.connect(g); g.connect(bus || AU.sfx);
+  if (!AU.echo) { const d = c.createDelay(1), fb = c.createGain(), lp = c.createBiquadFilter(), inn = c.createGain(); d.delayTime.value = 0.42; fb.gain.value = 0.38; lp.type = 'lowpass'; lp.frequency.value = 2200; inn.gain.value = 0.5;
+    inn.connect(d); d.connect(lp); lp.connect(fb); fb.connect(d); lp.connect(AU.music); AU.echo = inn; }
+  g.connect(AU.echo);
+}
+function timpani(t0, vol, bus) {
+  const c = AU.ctx, o = c.createOscillator(), g = c.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(110, t0); o.frequency.exponentialRampToValueAtTime(52, t0 + 0.35);
+  g.gain.setValueAtTime(vol, t0); g.gain.exponentialRampToValueAtTime(0.001, t0 + 1.1);
+  o.connect(g); g.connect(bus); o.start(t0); o.stop(t0 + 1.2);
+}
 function noiseHit(t0, dur, vol, hp, bus) {
   const c = AU.ctx, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
   s.buffer = AU.noise; f.type = 'highpass'; f.frequency.value = hp;
@@ -938,67 +955,64 @@ SONGS.mp3 = {   // the SONG.MP3 level plays its own tune; the staff and the equa
   ],
   drums: DRUM1.repeat(8).split(''),
 };
-// victory: bright C major, plays over the ending after THE WORM
-const V_LEAD = bars(
-  'C5 . . E5 . . G5 . C6 . . . . . . .', 'B5 . A5 . G5 . . . E5 . G5 . . . . .',
-  'F5 . . A5 . . C6 . F6 . . . E6 . D6 .', 'C6 . . . G5 . . . C6 . . . . . - -',
-  'E5 . G5 . C6 . G5 . E5 . G5 . C6 . . .', 'D5 . F5 . A5 . F5 . D5 . F5 . A5 . . .',
-  'E5 . G5 . B5 . G5 . D6 . B5 . G5 . D5 .', 'C6 . . . E6 . . . G6 . . . . . - -');
-const vBass = ([r, o, f]) => `${r} . ${r} . ${o} . ${r} . ${r} . ${o} . ${r} . ${f} .`;
-const V_BASS = bars(...[['C2', 'C3', 'G2'], ['G2', 'G3', 'D3'], ['F2', 'F3', 'C3'], ['C2', 'C3', 'G2'],
-                         ['C2', 'C3', 'G2'], ['D2', 'D3', 'A2'], ['G2', 'G3', 'D3'], ['C2', 'C3', 'G2']].map(vBass));
-const vArp = ([a, b, c, d]) => `${a} ${b} ${c} ${b} ${a} ${b} ${c} ${b} ${a} ${b} ${c} ${b} ${a} ${b} ${c} ${d}`;
-const V_ARP = bars(...[['C4', 'E4', 'G4', 'C5'], ['G3', 'B3', 'D4', 'G4'], ['F3', 'A3', 'C4', 'F4'], ['C4', 'E4', 'G4', 'C5'],
-                        ['C4', 'E4', 'G4', 'C5'], ['D4', 'F4', 'A4', 'D5'], ['G3', 'B3', 'D4', 'G4'], ['C4', 'E4', 'G4', 'C5']].map(vArp));
-SONGS.victory = {
+// ---- level tracks: ONE theme (A_LEAD / B_LEAD, the original tune) in three steps: calm 132 bpm -> level 152 bpm (the original) -> drive 172 bpm
+const shiftNotes = (arr, n) => arr.map(x => { const m = x.match(/^([A-G]#?)(\d)$/); if (!m) return x; const v = (+m[2] + 1) * 12 + NOTE[m[1]] + n, nm = Object.keys(NOTE).find(k => NOTE[k] === ((v % 12) + 12) % 12); return nm + (Math.floor(v / 12) - 1); });
+const LEAD16 = [...A_LEAD, ...A_LEAD, ...B_LEAD, ...A_LEAD];
+SONGS.calm = {   // step 0: the theme alone, softer and slower
   bpm: 132,
   ch: [
-    { type: 'p25', vol: 0.085, notes: V_LEAD },
-    { type: 'triangle', vol: 0.22, notes: V_BASS },
-    { type: 'p12', vol: 0.04, notes: V_ARP },
+    { type: 'p25', vol: 0.07, notes: LEAD16 },
+    { type: 'triangle', vol: 0.2, notes: [...BASS4, ...BASS4, ...BASS4, ...BASS4] },
+    { type: 'p12', vol: 0.03, notes: [...REST4, ...REST4, ...ARP4, ...ARP4] },
   ],
-  drums: (DRUM1.repeat(7) + 'k-h-s-s-k-s-ssss').split(''),
+  drums: ('k---h---s---h---'.repeat(15) + 'k---h---s-s-s-s-').split(''),
 };
-// level tracks per sector: calm (TXT, DOC), level (JPG, XLS), tense (PPT, EXE); MP3 has its own
-const mkBass = (rows, pat) => bars(...rows.map(([r, o, f]) => pat.replaceAll('r', r).replaceAll('o', o).replaceAll('f', f)));
-const mkArp = (rows, pat) => bars(...rows.map(([a, b, c, d]) => pat.replaceAll('a', a).replaceAll('b', b).replaceAll('c', c).replaceAll('d', d)));
-const CALM_LEAD = bars(
-  'D5 . . . F5 . . . A5 . . . G5 . F5 .', 'D5 . . . F5 . . . A#5 . . . A5 . F5 .',
-  'C5 . . . F5 . . . A5 . . . C6 . A5 .', 'G5 . . . E5 . . . G5 . . . E5 . D5 .',
-  'F5 . A5 . D6 . . . C6 . A5 . F5 . . .', 'D6 . . . C6 . A#5 . A5 . . . F5 . . .',
-  'E5 . G5 . C6 . . . B5 . G5 . E5 . . .', 'C#5 . E5 . A5 . . . G5 . E5 . C#5 . - -');
-const CALM_BASS = mkBass([['D2', 'D3', 'A2'], ['A#1', 'A#2', 'F2'], ['F2', 'F3', 'C3'], ['C2', 'C3', 'G2'],
-                          ['D2', 'D3', 'A2'], ['A#1', 'A#2', 'F2'], ['C2', 'C3', 'G2'], ['A1', 'A2', 'E2']], 'r . . . r . . . o . . . r . f .');
-const CALM_ARP = mkArp([['D4', 'F4', 'A4', 'D5'], ['A#3', 'D4', 'F4', 'A#4'], ['F4', 'A4', 'C5', 'F5'], ['E4', 'G4', 'C5', 'E5'],
-                        ['D4', 'F4', 'A4', 'D5'], ['A#3', 'D4', 'F4', 'A#4'], ['E4', 'G4', 'C5', 'E5'], ['E4', 'A4', 'C#5', 'E5']], 'a . . . b . . . c . . . b . d .');
-SONGS.calm = {
-  bpm: 118,
+const BASS8 = bars(...ROOTS.map(([r, o, f]) => `${r} . ${r} ${r} ${o} . ${r} ${r} ${r} . ${r} ${r} ${o} . ${f} ${r}`));
+SONGS.drive = {  // step 2: faster, octave harmony, driving bass, busy drums
+  bpm: 172,
   ch: [
-    { type: 'p25', vol: 0.07, notes: CALM_LEAD },
-    { type: 'triangle', vol: 0.22, notes: CALM_BASS },
-    { type: 'p12', vol: 0.035, notes: CALM_ARP },
+    { type: 'p25', vol: 0.085, notes: LEAD16 },
+    { type: 'p12', vol: 0.035, notes: shiftNotes(LEAD16, 12) },
+    { type: 'triangle', vol: 0.22, notes: [...BASS8, ...BASS8, ...BASS8, ...BASS8] },
+    { type: 'p12', vol: 0.03, notes: [...ARP4, ...ARP4, ...ARP4, ...ARP4] },
   ],
-  drums: ('k---h---s---h---k---h---s-h-h---'.repeat(4)).split('').slice(0, 128),
+  drums: ('k-hhs-hhk-hhs-sh'.repeat(15) + 'k-hhs-hsk-s-ssss').split(''),
 };
-const TENSE_LEAD = bars(
-  'E5 . E5 . G5 . E5 . B5 . G5 . E5 . D5 .', 'F5 . F5 . A5 . F5 . C6 . A5 . F5 . E5 .',
-  'E5 . G5 . B5 . E6 . D#6 . B5 . G5 . E5 .', 'D#5 . . . F#5 . . . B5 . . . A#5 . - -',
-  'E6 . . D6 . . B5 . . G5 . B5 . . . .', 'F6 . . E6 . . C6 . . A5 . C6 . . . .',
-  'E6 . D6 . B5 . G5 . E5 . G5 . B5 . D6 .', 'D#6 . . . B5 . . . F#5 . . . D#5 . - -');
-const TENSE_BASS = mkBass([['E2', 'E3', 'B2'], ['F2', 'F3', 'C3'], ['E2', 'E3', 'B2'], ['B1', 'B2', 'F#2'],
-                           ['E2', 'E3', 'B2'], ['F2', 'F3', 'C3'], ['E2', 'E3', 'B2'], ['B1', 'B2', 'F#2']], 'r . r . r . o . r . r . o . r .');
-const TENSE_ARP = mkArp([['E4', 'G4', 'B4', 'E5'], ['F4', 'A4', 'C5', 'F5'], ['E4', 'G4', 'B4', 'E5'], ['B3', 'D#4', 'F#4', 'B4'],
-                         ['E4', 'G4', 'B4', 'E5'], ['F4', 'A4', 'C5', 'F5'], ['E4', 'G4', 'B4', 'E5'], ['B3', 'D#4', 'F#4', 'B4']], 'a b c b a b c b a b c b a b c d');
-SONGS.tense = {
-  bpm: 164,
+const songFor = bg => bg === 'mp3' ? 'mp3' : (bg === 'txt' || bg === 'doc') ? 'calm' : (bg === 'exe' || bg === 'core') ? 'drive' : 'level';
+// ---- victory: the same theme, slowed to a hymn and turned to A major. Strings, timpani, a farewell.
+const VCH = { Am: ['A3', 'C4', 'E4'], F: ['F3', 'A3', 'C4'], C: ['C4', 'E4', 'G4'], G: ['G3', 'B3', 'D4'], Dm: ['D4', 'F4', 'A4'], E: ['E4', 'G#4', 'B4'], A: ['A3', 'C#4', 'E4'] };
+const VPROG = ['Am', 'F', 'C', 'G', 'Am', 'F', 'Dm', 'E', 'F', 'C', 'G', 'Am', 'F', 'G', 'A', 'A'];
+const barHold = n => n + ' . . . . . . . . . . . . . . .';
+const V_PAD = i => bars(...VPROG.map(c => barHold(VCH[c][i])));
+const V_LEAD = bars(
+  'A4 . . . C5 . . . E5 . . . . . . .', 'F5 . . . . . . . E5 . . . C5 . . .', 'E5 . . . G5 . . . C6 . . . . . . .', 'B5 . . . A5 . . . G5 . . . D5 . . .',
+  'A4 . . . C5 . . . E5 . . . A5 . . .', 'C6 . . . A5 . . . F5 . . . . . . .', 'D5 . . . F5 . . . A5 . . . D6 . . .', 'B5 . . . G#5 . . . E5 . . . . . . .',
+  'A5 . . . C6 . . . F6 . . . . . . .', 'E6 . . . C6 . . . G5 . . . C6 . . .', 'D6 . . . B5 . . . G5 . . . B5 . . .', 'A5 . . . C6 . . . E6 . . . A6 . . .',
+  'C6 . . . . . . . A5 . . . . . . .', 'B5 . . . D6 . . . . . . . G5 . . .', 'C#6 . . . E6 . . . . . . . A5 . . .', barHold('A5'));
+const V_BASS = bars(...['A2', 'F2', 'C3', 'G2', 'A2', 'F2', 'D2', 'E2', 'F2', 'C3', 'G2', 'A2', 'F2', 'G2', 'A2', 'A2'].map(barHold));
+const upO = (n, k) => n.replace(/\d/, m => +m + k);
+const V_HARP = bars(...VPROG.map((c, i) => { if (i < 2) return '- - - - - - - - - - - - - - - -'; if (i === 15) return barHold('A5');
+  const [a, b, d] = VCH[c].map(x => upO(x, 1)), hi = upO(VCH[c][0], 2), hi2 = upO(VCH[c][1], 2);
+  return [a, b, d, hi, hi2, hi, d, b, a, b, d, hi, hi2, hi, d, b].join(' '); }));
+const vDrum = bars16 => bars16.join('');
+const V_DRUMS = vDrum(['t---------------', 't---------------', 't---------------', 't-------t-------',
+                       't-------t---t---', 't-------t---t---', 't-------t---t---', 't-------t---ssss',
+                       'tc------t-----t-', 'tc------t-----t-', 'tc------t-----t-', 'tc------t---t-t-',
+                       't-------t-------', 't-------t-------', 'tc--------------', 't---------------']).split('');
+SONGS.victory = {
+  bpm: 84,
   ch: [
-    { type: 'p25', vol: 0.085, notes: TENSE_LEAD },
-    { type: 'triangle', vol: 0.22, notes: TENSE_BASS },
-    { type: 'p12', vol: 0.035, notes: TENSE_ARP },
+    { type: 'sawtooth', env: 'pad', vol: 0.05, notes: V_LEAD },
+    { type: 'p25', vol: 0.05, notes: V_LEAD },
+    { type: 'sawtooth', env: 'pad', vol: 0.035, notes: V_PAD(0) },
+    { type: 'sawtooth', env: 'pad', vol: 0.035, notes: V_PAD(1) },
+    { type: 'sawtooth', env: 'pad', vol: 0.035, notes: V_PAD(2) },
+    { type: 'triangle', vol: 0.24, notes: V_BASS },
+    { type: 'p25', vol: 0.06, notes: V_HARP },
+    { type: 'p12', vol: 0.025, notes: V_HARP },
   ],
-  drums: ('k-hhs-hhk-hhs-sh'.repeat(7) + 'k-hhs-hhk-s-ssss').split(''),
+  drums: V_DRUMS,
 };
-const songFor = bg => bg === 'mp3' ? 'mp3' : (bg === 'txt' || bg === 'doc') ? 'calm' : (bg === 'ppt' || bg === 'exe' || bg === 'core') ? 'tense' : 'level';
 
 const JINGLES = {
   win:  { bpm: 200, notes: bars('C5 E5 G5 C6 . . G5 C6 . . . . . . . .') },
@@ -1019,12 +1033,14 @@ function musicTick() {
       const n = ch.notes[i % ch.notes.length];
       if (n === '.' || n === '-') continue;
       let k = 1; while (ch.notes[(i + k) % ch.notes.length] === '.' && k < 16) k++;
-      tone(ch.type, hz(n), tt, k * st * 0.95, ch.vol, AU.music);
+      if (ch.env === 'pad') padTone(ch.type, hz(n), tt, k * st * 0.98, ch.vol, AU.music); else tone(ch.type, hz(n), tt, k * st * 0.95, ch.vol, AU.music);
     }
     const d = S.drums[i % S.drums.length];
     if (d === 'k') kick(tt, 0.45, AU.music);
     if (d === 's') noiseHit(tt, 0.12, 0.16, 1200, AU.music);
     if (d === 'h') noiseHit(tt, 0.03, 0.05, 7000, AU.music);
+    if (d === 't') timpani(tt, 0.55, AU.music);
+    if (d === 'c') noiseHit(tt, 1.6, 0.12, 2600, AU.music);
     AU.songStep++; AU.nextT += st;
   }
 }
