@@ -2871,6 +2871,7 @@ const rainFn = (chars, dens, spd) => (wx, r) => {
 const txtRain = rainFn('abcdefghijklmnopqrstuvwxyz', 0.035, 4);
 const xlsRain = rainFn('0123456789$%', 0.04, 4.5);
 const docRain = rainFn('~*^+', 0.03, 3.2);
+const jpgRain = rainFn(".:'`,", 0.03, 3.6);   // fine dust, drawn behind the pictures so they stay readable
 const SHADE = ' .:-=+*#%@';
 function jpgSun(wx, r) {                      // sun and rainbow: the only shaded, dense sky in the game
   const P = 200, lx = ((wx % P) + P) % P;
@@ -3375,7 +3376,7 @@ function drawBG2() {
     case 'doc': bakeFn('docA', docRules, 90); artLayer('docA', 0.04, null, 90, 0.25); docLetters(); bgLayer(0.8, docRain); break;
     case 'xls': bakeFn('xlsA', xlsGrid, 140); artLayer('xlsA', 0.04, null, 140, 0.25); artLayer('xlsF', 0.1, XLS_FAR, 150, 0.7); artLayer('xlsT', 0.36, XLS_TAB, 150, 2.2); bgLayer(0.8, xlsRain); break;
     case 'jpg':
-      { artLayer('jpgM', 0.30, [{ x: 2, y: 1, art: JPG_UNI, bold: true }, { x: 78, y: 7, art: JPG_FISH, bold: true }, { x: 110, y: 2, art: JPG_ROSE1, bold: true }, { x: 138, y: 1, art: JPG_MUSH, bold: true }, { x: 201, y: 7, art: JPG_FISH, bold: true }, { x: 251, y: 5, art: JPG_BF, bold: true }, { x: 319, y: BASE_ROW - 21, art: JPG_DOG, bold: true }, { x: 395, y: BASE_ROW - 19, art: JPG_DINO, bold: true }, { x: 473, y: 2, art: JPG_ROSE1, bold: true }, { x: 517, y: Math.ceil(OY / CH), art: JPG_DOLPHIN, bold: true }, { x: 591, y: BASE_ROW - 19, art: JPG_PYRAMID, bold: true }, { x: 652, y: BASE_ROW - 18, art: JPG_GEO2, bold: true }, { x: 713, y: 3, art: JPG_SATURN, bold: true }, { x: 784, y: Math.ceil(OY / CH), art: JPG_EAGLE, bold: true }], 900, 0); }   // the dolphin's splash hides behind the ground
+      { bgLayer(0.8, jpgRain); artLayer('jpgM', 0.30, [{ x: 2, y: 1, art: JPG_UNI, bold: true }, { x: 78, y: 7, art: JPG_FISH, bold: true }, { x: 110, y: 2, art: JPG_ROSE1, bold: true }, { x: 138, y: 1, art: JPG_MUSH, bold: true }, { x: 201, y: 7, art: JPG_FISH, bold: true }, { x: 251, y: 5, art: JPG_BF, bold: true }, { x: 319, y: BASE_ROW - 21, art: JPG_DOG, bold: true }, { x: 395, y: BASE_ROW - 19, art: JPG_DINO, bold: true }, { x: 473, y: 2, art: JPG_ROSE1, bold: true }, { x: 517, y: Math.ceil(OY / CH), art: JPG_DOLPHIN, bold: true }, { x: 591, y: BASE_ROW - 19, art: JPG_PYRAMID, bold: true }, { x: 652, y: BASE_ROW - 18, art: JPG_GEO2, bold: true }, { x: 713, y: 3, art: JPG_SATURN, bold: true }, { x: 784, y: Math.ceil(OY / CH), art: JPG_EAGLE, bold: true }], 900, 0); }   // the dolphin's splash hides behind the ground
       break;
     case 'ppt': case 'pdf': case 'mp3': case 'zip': case 'avi': case 'exe': FILEBG[level.sec.bg](); break;
     case 'board': bgLayer(0.18, boardTraces); bgLayer(0.45, boardChips); break;
