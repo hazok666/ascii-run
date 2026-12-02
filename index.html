@@ -22,7 +22,7 @@
 <canvas id="c"></canvas>
 <script>
 'use strict';
-const GAME_VERSION = 'v119';
+const GAME_VERSION = 'v120';
 let GREEN = false; try { GREEN = localStorage.getItem('ar_green') === '1'; } catch (e) {}   // SETTINGS: phosphor green or white characters
 let INK = '#fff', INK_RGB = [255, 255, 255];
 function setInk() { INK = GREEN ? '#86e063' : '#fff'; INK_RGB = GREEN ? [134, 224, 99] : [255, 255, 255]; }
@@ -4037,8 +4037,8 @@ function drawTitle() {
   const hs = 'HI-SCORE ' + pad(hiScore(), 6);
   gfill(COLS - hs.length - 3, 1, hs.length + 2, 1); gtext(hs, COLS - hs.length - 2, 1, 1);
   if (diagPrev && localStorage.getItem('ar_diag') === '1') { const dl = diagPrev.slice(0, COLS - 6); gfill(2, VROWS - 3, dl.length + 2, 1); gtext(dl, 3, VROWS - 3, 0); }
-  const v = GAME_VERSION;
-  gfill(COLS - v.length - 3, VROWS - 2, v.length + 2, 1); gtext(v, COLS - v.length - 2, VROWS - 2, 0);
+  if (localStorage.getItem('ar_diag') === '1') { const v = GAME_VERSION;
+    gfill(COLS - v.length - 3, VROWS - 2, v.length + 2, 1); gtext(v, COLS - v.length - 2, VROWS - 2, 0); }
   UI_CX = null;
 }
 const CREDITS = [
