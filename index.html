@@ -22,7 +22,7 @@
 <canvas id="c"></canvas>
 <script>
 'use strict';
-const GAME_VERSION = 'v109';
+const GAME_VERSION = 'v119';
 let GREEN = false; try { GREEN = localStorage.getItem('ar_green') === '1'; } catch (e) {}   // SETTINGS: phosphor green or white characters
 let INK = '#fff', INK_RGB = [255, 255, 255];
 function setInk() { INK = GREEN ? '#86e063' : '#fff'; INK_RGB = GREEN ? [134, 224, 99] : [255, 255, 255]; }
@@ -806,10 +806,19 @@ const VOICE_B64 = {"title": "SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAA
 const AU = { ctx: null, master: null, music: null, sfx: null, voice: null, on: true, song: null, songStep: 0, nextT: 0,
              buf: {}, ready: null, voiceSrc: [], span: {}, duckUntil: 0, pulse: {} };
 AU.on = true;
-AU.cpTalk = 'first'; AU.heard = {};      // CPU voice: 'first' = every line once, then silent; 'always'; 'off'
-try { AU.cpTalk = localStorage.getItem('ar_cpv') || 'first'; AU.heard = JSON.parse(localStorage.getItem('ar_heard') || '{}') || {}; } catch (e) {}
+AU.cpTalk = 'always'; AU.heard = {};      // CPU voice: 'first' = every line once, then silent; 'always'; 'off'
+try { AU.cpTalk = localStorage.getItem('ar_cpv') === 'off' ? 'off' : 'always'; AU.heard = JSON.parse(localStorage.getItem('ar_heard') || '{}') || {}; } catch (e) {}
 AU.vol = { music: 10, sfx: 10 };
-try { AU.vol.music = +(localStorage.getItem('ar_vm') ?? 10); AU.vol.sfx = +(localStorage.getItem('ar_vs') ?? 10); } catch (e) {}
+function readVol(key) { try { const raw = localStorage.getItem(key); if (raw === null || raw === '') return 10; const v = Math.round(+raw); return isFinite(v) ? Math.max(0, Math.min(10, v)) : 10; } catch (e) { return 10; } }
+try { if (localStorage.getItem('ar_mig') !== '112') { localStorage.setItem('ar_hap', '2'); localStorage.setItem('ar_mig', '112'); } } catch (e) {}   // v112: haptics back to MEDIUM once
+try { if (localStorage.getItem('ar_heard_v') !== '110') { AU.heard = {}; localStorage.setItem('ar_heard', '{}'); localStorage.setItem('ar_heard_v', '110'); } } catch (e) {}   // v109 counted lines as heard that never played: start over once
+AU.vol.music = readVol('ar_vm'); AU.vol.sfx = readVol('ar_vs');
+try { console.log('[settings] music=' + AU.vol.music + ' sfx=' + AU.vol.sfx + ' cpv=' + AU.cpTalk + ' heard=' + Object.keys(AU.heard).length + ' raw=' + localStorage.getItem('ar_vm') + '/' + localStorage.getItem('ar_vs')); } catch (e) {}
+function saveSettings() {   // re-write everything when the app leaves the foreground: WKWebView flushes localStorage lazily
+  try { localStorage.setItem('ar_vm', AU.vol.music); localStorage.setItem('ar_vs', AU.vol.sfx); localStorage.setItem('ar_cpv', AU.cpTalk); localStorage.setItem('ar_heard', JSON.stringify(AU.heard)); localStorage.setItem('ar_hap', String(HAP.level)); } catch (e) {}
+}
+window.addEventListener('pagehide', saveSettings);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveSettings(); });
 
 function iosAudioSession() {   // iOS: treat the page as media playback so the silent switch doesn't mute Web Audio
   try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
@@ -824,7 +833,7 @@ function iosAudioSession() {   // iOS: treat the page as media playback so the s
 }
 function audioUnlock() {
   iosAudioSession();
-  if (AU.ctx) { if (AU.ctx.state !== 'running') audioResume(); return; }
+  if (AU.ctx) { if (AU.ctx.state !== 'running' && !AU.paused) audioResume(); return; }
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
   const c = AU.ctx = new AC();
@@ -866,7 +875,7 @@ function audioRebuild() {
   setTimeout(() => { AU.rebuilding = false; }, 1500);
 }
 function audioKick() {     // called on every touch and when the app comes back: make sure sound really runs
-  const c = AU.ctx; if (!c) return;
+  const c = AU.ctx; if (!c || AU.paused) return;
   if (c.state !== 'running') {
     audioResume();
     setTimeout(() => { if (AU.ctx === c && c.state !== 'running' && !document.hidden) audioRebuild(); }, 700);
@@ -1107,12 +1116,14 @@ function sayLines(keys, delay, gap) {
   if (!AU.ctx) return out;
   stopVoice();
   if (AU.cpTalk === 'off' || (AU.cpTalk === 'first' && keys.every(k => AU.heard[k]))) {   // no voice and no ducking: only a quick text timeline for the captions
-    let tq = (delay || 0) * 0.4;
-    for (const k of keys) { const b = AU.buf[k], d = (b ? b.duration : 2.5) * 0.3; out.push({ key: k, start: tq, dur: d }); tq += d + 0.15; }
+    let tq = (delay || 0) * 0.6;
+    for (const k of keys) { const b = AU.buf[k], d = (b ? b.duration : 2.5) * 0.7; out.push({ key: k, start: tq, dur: d }); tq += d + 0.15; }
     return out;
   }
-  for (const k of keys) AU.heard[k] = 1;
-  try { localStorage.setItem('ar_heard', JSON.stringify(AU.heard)); } catch (e) {}
+  if (AU.vol.sfx > 0 && AU.on && AU.ctx.state === 'running') {   // only count a line as heard when it can actually be heard
+    for (const k of keys) AU.heard[k] = 1;
+    try { localStorage.setItem('ar_heard', JSON.stringify(AU.heard)); } catch (e) {}
+  }
   let tt = AU.ctx.currentTime + (delay || 0);
   const wins = [];
   for (const k of keys) {
@@ -1347,8 +1358,8 @@ function bootTick(dt) {
 }
 let TITLE_IN = -1;      // time the title logo started resolving (first arrival from the boot only)
 function enterTitle(intro) {
-  state = 'title'; menuSel = 0; playSong('mission');
-  if (intro) { TITLE_IN = t; sayLines(['title'], 0.1, 0.2); sfx('restored'); }
+  unpauseAudio(); state = 'title'; menuSel = 0; playSong('mission');
+  if (intro) { TITLE_IN = t; sayLines(['title'], 0.1, 0.2); sfx('restored'); } else TITLE_IN = -1;   // coming back from a run: the logo is simply there
 }
 function logoPos() {
   const w = Math.max(...TITLE_ART.map(s => s.length));
@@ -1464,6 +1475,7 @@ function drawPress() {
 }
 
 // ---------- game state ----------
+let camV = 23;            // current scroll speed, cells / s
 let PCOL = 16;            // player screen column (the worm fight moves the hero left)
 const SPEED = 23;         // cells / s
 const GRAV = 115;         // rows / s^2 while rising
@@ -1489,10 +1501,10 @@ let runTime = 0;
 const input = { jump: false, shoot: false, jumpPressed: false, shootPressed: false };
 
 function pruneStrips() {   // free the pre-rendered background canvases (iOS has a hard canvas-memory budget and may also blank them while the app is in the background); they rebuild on the next draw
-  for (const k of Object.keys(stripCache)) { const st = stripCache[k]; try { st.cv.width = 0; st.cv.height = 0; } catch (e) {} delete stripCache[k]; }
+  for (const k of Object.keys(stripCache)) { dropStrip(stripCache[k]); delete stripCache[k]; }
 }
 function newRun() {
-  pruneStrips();
+  unpauseAudio(); pruneStrips(); TITLE_IN = -1;
   buildLevel();
   camX = 0; t = 0; runTime = 0;
   MAX_HP = 3;
@@ -1632,7 +1644,10 @@ function haptic(kind) {   // kinds: light (jump, small pickups), medium (kills, 
   const shift = HAP.level - 2, STY = ['LIGHT', 'MEDIUM', 'HEAVY'];
   const imp = (base, delay) => setTimeout(() => { try { if (pl) pl.impact({ style: STY[Math.max(0, Math.min(2, base + shift))] }); else if (navigator.vibrate) navigator.vibrate([12, 25, 45][base]); } catch (e) {} }, delay || 0);
   const notif = type => { try { if (pl) pl.notification({ type }); else if (navigator.vibrate) navigator.vibrate(type === 'ERROR' ? [60, 40, 120] : [20, 30, 20]); } catch (e) {} };
-  if (kind === 'light') imp(0);
+  if (kind === 'jump') {   // a soft tick that does not grow with the setting: LOW = selection tick, MEDIUM/HEAVY = the lightest impact
+    try { if (pl && HAP.level === 1 && pl.selectionStart) { pl.selectionStart(); pl.selectionChanged(); pl.selectionEnd(); } else if (pl) pl.impact({ style: 'LIGHT' }); else if (navigator.vibrate) navigator.vibrate(12); } catch (e) {}
+  }
+  else if (kind === 'light') imp(0);
   else if (kind === 'medium') imp(1);
   else if (kind === 'heavy') imp(2);
   else if (kind === 'damage') {
@@ -1685,7 +1700,7 @@ function update(dt) {
   if (state === 'mission') {
     if (!mission.ready) return;
     mission.t += dt;
-    if (mission.leave != null) { mission.leave += dt; if (mission.leave >= 0.5) { newRun(); fadeIn = 0.8; } return; }
+    if (mission.leave != null) { mission.leave += dt; if (mission.leave >= 0.4) { newRun(); fadeIn = 0.45; } return; }
     // typewriter ticks on the system lines (the radio lines have the voice instead)
     let n = 0;
     for (const l of mission.lines) if (l.kind !== 'radio') n += shown(l);
@@ -1702,7 +1717,8 @@ function update(dt) {
   }
   let mbs = 1;
   if (level.mb && !level.mb.dead) mbs = Math.max(0.12, Math.min(1, (level.mb.x - (camX + PCOL + 3) - 5) / (level.sec.id <= 2 ? 75 : 50)));
-  camX += SPEED * (level.sec.speed || 1) * (level.sec.bg === 'exe' ? 1 + 0.14 * Math.min(1, camX / level.TEMPLE_X) : 1) * P.mult * (P.boost > 0 ? 1.45 : 1) * mbs * dt;
+  camV = SPEED * (level.sec.speed || 1) * (level.sec.bg === 'exe' ? 1 + 0.14 * Math.min(1, camX / level.TEMPLE_X) : 1) * P.mult * (P.boost > 0 ? 1.45 : 1) * mbs;
+  camX += camV * dt;
   const X = px();
 
   // jump with coyote time, buffer and variable height
@@ -1710,9 +1726,9 @@ function update(dt) {
   P.buffer -= dt; P.coyote -= dt;
   if (P.ground) P.coyote = 0.09;
   if (P.ground) P.airJumps = 1;
-  if (P.buffer > 0 && P.coyote > 0) { P.vy = -JUMP_V; P.ground = false; P.coyote = 0; P.buffer = 0; sfx('jump'); haptic('light'); }
+  if (P.buffer > 0 && P.coyote > 0) { P.vy = -JUMP_V; P.ground = false; P.coyote = 0; P.buffer = 0; sfx('jump'); haptic('jump'); }
   else if (P.buffer > 0 && !P.ground && P.airJumps > 0) {          // double jump
-    P.vy = -AIR_JUMP_V; P.airJumps--; P.buffer = 0; P.flip = 0.22; sfx('jump2'); haptic('light');
+    P.vy = -AIR_JUMP_V; P.airJumps--; P.buffer = 0; P.flip = 0.22; sfx('jump2'); haptic('jump');
     for (let i = 0; i < 5; i++) parts.push({ x: X + 2 + Math.random() * 2, y: P.y, vx: (Math.random() - 0.5) * 10, vy: 4 + Math.random() * 6, ch: "'.'-."[i], life: 0.35 });
   }
   P.flip -= dt;
@@ -1854,7 +1870,12 @@ function update(dt) {
         if (o.cd <= 0) { o.cd = 1.7; level.objs.push({ t: 'ebul', x: o.x - 2, top: o.top, w: 2, h: 1, hazard: true, vx: -21, bul: true }); sfx('throw'); }
       }
       if (o.drop) {           // waits, blinks at the top, then falls
-        if (o.st === 0 && Math.abs(o.x - X) < 26) { o.st = 1; o.t0 = t; o.top = Math.max(3, Math.floor(OY / CH) + 3); o.ft = o.top; }
+        if (o.st === 0) {     // timed from the real run speed: it lands just BEHIND a hero who keeps running (a jump into it still hurts)
+          const top0 = Math.max(3, Math.floor(OY / CH) + 3), gnd = level.surf(o.x + 1), gr = gnd === NONE ? BASE_ROW : gnd;
+          const Th = Math.sqrt(2 * Math.max(1, (gr - 3.8) - (top0 + o.h)) / 75), T = 0.75 + Th;
+          const d = o.x - X;
+          if (d < camV * T - 8 && d > -10) { o.st = 1; o.t0 = t; o.top = top0; o.ft = top0; }
+        }
         if (o.st === 1 && t - o.t0 > 0.75) { o.st = 2; o.vy = 0; }
         if (o.st === 2) {
           o.vy += 75 * dt; o.ft += o.vy * dt; o.top = Math.round(o.ft);
@@ -2287,6 +2308,25 @@ function drawRainbow(tt) {                       // rings of pale colour grow fr
   }
   fxEnd();
 }
+const BALLOON = (() => {   // a big round balloon in dense ASCII (like the reference), red body, white string
+  const RX = 8.5, RY = 5.6, W = 19, cx = W / 2 - 0.5, cy = RY + 0.5, cells = [], LIT = 'frjxnuvc', put = (r, c, ch, col, str) => cells.push({ r, c, ch: ch.charCodeAt(0), col, str });
+  for (let r = 0; r <= 2 * RY + 1; r++) for (let c = 0; c < W; c++) {
+    const nx = (c - cx) / RX, ny = (r - cy) / RY, d = nx * nx + ny * ny;
+    if (d > 1.04) continue;
+    const lit = Math.max(0, (nx * 0.55 - ny * 0.8 + 0.2) / 1.2 - (1 - d) * 0.15);     // light from the upper right
+    let ch, col;
+    if (d > 0.88) { ch = d > 0.99 ? '.' : 'Q'; col = [170, 16, 30]; }
+    else if (lit > 0.42) { ch = LIT[(c * 3 + r * 5) % LIT.length]; col = [255, 150, 140]; }
+    else if (lit > 0.22) { ch = 'O'; col = [240, 64, 62]; }
+    else { ch = '0'; col = [214, 24, 38]; }
+    put(r, c, ch, col, 0);
+  }
+  const br = Math.floor(2 * RY + 2), kc = Math.round(cx);
+  put(br, kc - 1, '\\', [190, 18, 32], 0); put(br, kc, 'm', [190, 18, 32], 0); put(br, kc + 1, '/', [190, 18, 32], 0);
+  { let pc = 0; for (let i = 0; i < 10; i++) { const c = Math.round(Math.sin((i + 1) * 0.7) * 1.8), nc = Math.round(Math.sin((i + 2) * 0.7) * 1.8);
+      put(br + 1 + i, kc + c, nc > c ? '\\' : (nc < c ? '/' : '|'), [240, 240, 240], 1 + i * 0.4); } }
+  return { cells, w: W, h: br + 11 };
+})();
 function drawThanks(tt) {                        // THANK / YOU: the whole spectrum runs through every letter, round and round
   fxBegin();
   const rows = THANK.length + 1 + YOU.length, top = Math.max(0, Math.floor((VROWS - rows - 2) / 2));
@@ -2302,15 +2342,15 @@ function drawThanks(tt) {                        // THANK / YOU: the whole spect
     } });
   };
   word(THANK, top, 0.3); word(YOU, top + THANK.length + 1, 1.6);
-  // one red balloon rises on each side, bottom to top (they are slightly out of step, and sway)
-  { const sc = ending.sch, dur = Math.max(4, (sc.ty1 - sc.ty0) * 0.92), BAL = [' ,--. ', '(    )', '(    )', ' `.,\' ', '  \\/  ', '  /   ', '  \\   ', '  /   '];
-    const mL = Math.floor((COLS - wmax) / 2), xs = [Math.max(1, Math.floor(mL / 2) - 3), Math.min(COLS - 7, COLS - Math.floor(mL / 2) - 3)];
+  // one big red balloon rises on each side, bottom to top (slightly out of step, swaying string)
+  { const sc = ending.sch, dur = Math.max(4, (sc.ty1 - sc.ty0) * 0.92), B = BALLOON;
+    const mL = Math.floor((COLS - wmax) / 2), xs = [Math.max(1, Math.floor(mL / 2 - B.w / 2)), Math.max(1, Math.min(COLS - B.w - 1, COLS - Math.floor(mL / 2) - Math.floor(B.w / 2)))];
     xs.forEach((bx, k) => {
       const t0 = k * 0.7, p = (tt - t0) / (dur - t0); if (p < 0 || p > 1) return;
-      const y = VROWS + 1 - p * (VROWS + BAL.length + 1), sway = Math.round(Math.sin(tt * 1.3 + k * 2) * 1.2);
-      BAL.forEach((line, i) => { const r = Math.round(y) + i; if (r < 0 || r >= VROWS) return;
-        for (let j = 0; j < line.length; j++) { const ch = line.charCodeAt(j); if (ch <= 32) continue;
-          fxGlyph(ch, bx + j + (i > 3 ? sway : 0), r, i < 5 ? (j >= 2 && j <= 3 && i === 1 ? [255, 120, 120] : [226, 28, 40]) : [190, 190, 190], 1); } });
+      const y = VROWS + 1 - p * (VROWS + B.h + 1), sway = Math.sin(tt * 1.3 + k * 2);
+      for (const q of B.cells) { const r = Math.round(y) + q.r; if (r < 0 || r >= VROWS) continue;
+        const dx = q.str ? Math.round(sway * 0.35 * q.str) : 0;
+        fxGlyph(q.ch, bx + q.c + dx, r, q.col, 1); }
     }); }
   fxEnd();
 }
@@ -2420,13 +2460,13 @@ function render() {
   if (!atlas) return;
   if (H > W) { drawRotate(); return; }
   applyScale();
-  if (state === 'mission') { drawMission(); if (mission.leave != null) drawFade(Math.min(1, mission.leave / 0.5)); return; }
+  if (state === 'mission') { drawMission(); if (mission.leave != null) drawFade(Math.min(1, mission.leave / 0.4)); return; }
   if (state === 'press') { drawPress(); return; }
   if (state === 'ending') { drawEnding(); return; }
   if (state === 'intro') { drawIntro(); return; }
   if (state === 'boot') { drawBoot(); return; }
   if (state === 'transfer') { drawTransfer(); return; }
-  if (state === 'win') { drawWin(); return; }
+  if (state === 'win') { drawWin(); drawNav(); return; }
 
   ctx.save();
   ctx.translate(0, -OY);   // bottom-anchored world: only the sky is cropped
@@ -2461,7 +2501,7 @@ function render() {
   }
 
   drawNav();
-  if (fadeIn > 0 && state === 'play') drawFade(Math.min(1, fadeIn / 0.55));
+  if (fadeIn > 0 && state === 'play') drawFade(Math.min(1, fadeIn / 0.45));
   if (flash > 0) { ctx.globalCompositeOperation = 'difference'; ctx.fillStyle = INK; ctx.fillRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over'; }
 }
 
@@ -2719,41 +2759,58 @@ function jpgBirds() {                                   // birds cross the sky, 
     ctx.drawImage(s.cv, Math.round(col * CW), Math.round(row * CH));
   }
 }
-function artLayer(key, p, tiles, period, drift, dim) {              // art pre-rendered once into a strip; each tile hides what is behind it
+const CHK = 1024;   // px per cached chunk: iOS blanks the whole page when canvas memory runs out, so long strips are built piece by piece, on demand
+function artLayer(key, p, tiles, period, drift, dim) {              // art pre-rendered into chunks of a strip; each tile hides what is behind it
   let cols = null;
   if (!tiles) cols = artCache[key];
   const cw = Math.ceil(CW), chh = Math.ceil(CH), sk = CW + ':' + CH;
   let st = stripCache[key];
   if (!st || st.sk !== sk) {
-    let rmin = ROWS, rmax = 0;
-    if (tiles) for (const tl of tiles) { rmin = Math.min(rmin, tl.y); rmax = Math.max(rmax, tl.y + Math.ceil(tl.art.length * (tl.s || 1)) - 1); }
-    else for (const col of cols) for (const q of col) { rmin = Math.min(rmin, q[0]); rmax = Math.max(rmax, q[0]); }
+    if (st) dropStrip(st);
+    let rmin = ROWS, rmax = 0, nPut = 0;
+    if (tiles) for (const tl of tiles) { rmin = Math.min(rmin, tl.y); rmax = Math.max(rmax, tl.y + Math.ceil(tl.art.length * (tl.s || 1)) - 1); for (const line of tl.art) for (let j = 0; j < line.length; j++) { const ch = line.charCodeAt(j); if (ch > 32 && ch <= LAST) nPut++; } }
+    else for (const col of cols) for (const q of col) { rmin = Math.min(rmin, q[0]); rmax = Math.max(rmax, q[0]); nPut++; }
     if (rmax < rmin) { rmin = 0; rmax = 0; }
-    const cv = document.createElement('canvas'); cv.width = Math.ceil(period * CW) + cw; cv.height = Math.ceil((rmax - rmin + 1) * CH) + chh;
-    const o = cv.getContext('2d');
-    let nPut = 0;
-    const put = (lx, r, ch, m, sc) => { if (ch <= 32 || ch > LAST) return; nPut++; sc = sc || 1; o.drawImage(atlas, (ch - FIRST) * cw, m * chh, cw, chh, Math.round(lx * CW), Math.round((r - rmin) * CH), cw * sc, chh * sc); };
+    st = stripCache[key] = { sk, wf: period * CW, tw: Math.ceil(period * CW) + cw, th: Math.ceil((rmax - rmin + 1) * CH) + chh, rmin, y0: Math.round(rmin * CH), n: nPut, chunks: {}, use: 0 };
+  }
+  const mk = c => {
+    const x0 = c * CHK, x1 = Math.min(x0 + CHK, st.tw), cv = document.createElement('canvas'); cv.width = x1 - x0; cv.height = st.th;
+    const o = cv.getContext('2d'), rmin = st.rmin;
+    const put = (lx, r, ch, m, sc) => { if (ch <= 32 || ch > LAST) return; sc = sc || 1; const px = Math.round(lx * CW) - x0; if (px + cw * sc < 0 || px > x1 - x0) return; o.drawImage(atlas, (ch - FIRST) * cw, m * chh, cw, chh, px, Math.round((r - rmin) * CH), cw * sc, chh * sc); };
     if (tiles) {
       o.fillStyle = '#000';
       for (const tl of tiles) {
-        const w = Math.max(...tl.art.map(l => l.length));
+        const w = Math.max(...tl.art.map(l => l.length)), sc = tl.s || 1;
         for (const off of [0, period]) {
-          const sc = tl.s || 1;
-          if (tl.solid) o.fillRect(Math.round((tl.x + off) * CW), Math.round((tl.y - rmin) * CH), Math.ceil(w * sc * CW), Math.ceil(tl.art.length * sc * CH));
-          tl.art.forEach((line, i) => { for (let j = 0; j < line.length; j++) if (line.charCodeAt(j) > 32) o.fillRect(Math.round((tl.x + off + j * sc) * CW), Math.round((tl.y + i * sc - rmin) * CH), Math.ceil(cw * sc), Math.ceil(chh * sc)); });
-          tl.art.forEach((line, i) => { for (let j = 0; j < line.length; j++) put((tl.x + off + j * sc) % period, tl.y + i * sc, line.charCodeAt(j), tl.bold ? 1 : 0, sc); });
+          const bx = tl.x + off, jl = base => Math.max(0, Math.floor(((x0 - cw) / CW - base) / sc)), jh = (base, n) => Math.min(n, Math.ceil((x1 / CW - base) / sc) + 1);
+          if ((bx + w * sc) * CW + cw >= x0 && bx * CW - cw <= x1) {
+            if (tl.solid) o.fillRect(Math.round(bx * CW) - x0, Math.round((tl.y - rmin) * CH), Math.ceil(w * sc * CW), Math.ceil(tl.art.length * sc * CH));
+            tl.art.forEach((line, i) => { for (let j = jl(bx), e = jh(bx, line.length); j < e; j++) if (line.charCodeAt(j) > 32) o.fillRect(Math.round((bx + j * sc) * CW) - x0, Math.round((tl.y + i * sc - rmin) * CH), Math.ceil(cw * sc), Math.ceil(chh * sc)); });
+          }
+          for (const sh of [0, -period]) {      // glyph columns past the period wrap round to the start
+            const base = bx + sh;
+            if ((base + w * sc) * CW + cw < x0 || base * CW - cw > x1) continue;
+            tl.art.forEach((line, i) => { for (let j = jl(base), e = jh(base, line.length); j < e; j++) { const lx = base + j * sc; if (lx >= 0 && lx < period && (sh === 0 ? bx + j * sc < period : true)) put(lx, tl.y + i * sc, line.charCodeAt(j), tl.bold ? 1 : 0, sc); } });
+          }
         }
       }
-    } else for (let lx = 0; lx < period; lx++) for (const [r, ch, m] of cols[lx]) put(lx, r, ch, m);
-    st = stripCache[key] = { cv, sk, wf: period * CW, y0: Math.round(rmin * CH), n: tiles ? nPut / 2 : nPut };
-  }
+    } else for (let lx = Math.max(0, Math.floor((x0 - cw) / CW)); lx < period && lx * CW <= x1; lx++) for (const [r, ch, m] of cols[lx]) put(lx, r, ch, m);
+    return cv;
+  };
   const dx = -(((((camX * p) + t * (drift || 0) * 1.5) * CW) % st.wf) + st.wf) % st.wf;
   if (dim) ctx.globalAlpha = dim;
   { const v = (camX * p + t * (drift || 0) * 1.5), dv = Math.abs(v - (st.pv ?? v)); st.pv = v; GLYPHS += (st.n / period) * (dv < 6 ? dv : 0); }
-  for (let x = Math.round(dx); x < W + 2; x += Math.round(st.wf)) ctx.drawImage(st.cv, x, st.y0);
+  const nCh = Math.ceil(st.tw / CHK); st.use++;
+  for (let x = Math.round(dx); x < W + 2; x += Math.round(st.wf)) for (let c = 0; c < nCh; c++) {
+    const sx = x + c * CHK; if (sx >= W + 2 || sx + CHK <= 0) continue;
+    const ch = st.chunks[c] || (st.chunks[c] = { cv: mk(c), at: 0 }); ch.at = st.use;
+    ctx.drawImage(ch.cv, sx, st.y0);
+  }
   ctx.globalAlpha = 1;
+  for (const k of Object.keys(st.chunks)) if (st.use - st.chunks[k].at > 90) { const cv = st.chunks[k].cv; cv.width = 0; cv.height = 0; delete st.chunks[k]; }   // free chunks that left the screen
   bgGround();
 }
+function dropStrip(st) { for (const k of Object.keys(st.chunks || {})) { try { st.chunks[k].cv.width = 0; st.chunks[k].cv.height = 0; } catch (e) {} } st.chunks = {}; }
 function bakeFn(key, fn, period) {            // turn a static per-cell function into the cached column table (much cheaper to draw)
   if (artCache[key]) return;
   const cols = artCache[key] = Array.from({ length: period }, () => []);
@@ -3766,7 +3823,9 @@ function drawButton(r, icon, label, down) {
 }
 const pauseRect = () => ({ col: COLS - 9 - SX, row: SY, w: 8, h: 3 });
 function drawPauseBtn() { const r = pauseRect(); gbox(r.col, r.row, r.w, r.h, 0); gtext('II', r.col + 3, r.row + 1, 1); }
-function pauseGame() { input.jump = false; input.shoot = false; activePtr.clear(); state = 'paused'; menuSel = 0; sfx('select'); }
+function pauseAudio() { AU.paused = true; try { if (AU.ctx) { const p = AU.ctx.suspend(); if (p && p.catch) p.catch(() => {}); } } catch (e) {} }   // pause: music and voice stop where they are
+function unpauseAudio() { if (!AU.paused) return; AU.paused = false; audioResume(); }
+function pauseGame() { input.jump = false; input.shoot = false; activePtr.clear(); state = 'paused'; menuSel = 0; sfx('select'); setTimeout(() => { if (state === 'paused') pauseAudio(); }, 160); }
 function drawButtons() {
   const b = btnRects();
   drawButton(b.jump, '/\\', 'JUMP', input.jump);
@@ -3845,7 +3904,7 @@ function drawScroller(row) {
 }
 let menuHit = [];
 const FS_OK = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
-const IOS_BROWSER = /iPhone|iPod/.test(navigator.userAgent) && !navigator.standalone;
+const IOS_BROWSER = /iPhone|iPod/.test(navigator.userAgent) && !navigator.standalone && !window.Capacitor;   // not inside the native app
 function isFull() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
 function toggleFull() {
   const el = document.documentElement;
@@ -3858,6 +3917,12 @@ function toggleFull() {
     } catch (e) {}
   }
 }
+let fsAuto = false;
+function autoFull() {   // the iPhone app looks right in full screen: enter it on the first tap (the setting can still turn it off)
+  if (fsAuto || !window.Capacitor || !FS_OK) return; fsAuto = true;
+  try { if (!isFull()) toggleFull(); } catch (e) {}
+}
+// autoFull disabled (v114): suspected cause of a freeze / layout log flood in the iOS app; FULL SCREEN stays a manual setting
 function titleMenu() {
   const m = [['start', 'START']];
   m.push(['slots', 'SAVE SLOTS'], ['settings', 'SETTINGS'], ['scores', 'HIGH SCORES'], ['credits', 'CREDITS']);
@@ -3867,7 +3932,7 @@ const bar10 = v => '#'.repeat(v) + '.'.repeat(10 - v);
 function settingsMenu() {
   const m = [['music', 'MUSIC ' + bar10(AU.vol.music)], ['sfx', 'SFX   ' + bar10(AU.vol.sfx)],
              ['buttons', swapButtons ? 'JUMP RIGHT  FIRE LEFT' : 'JUMP LEFT  FIRE RIGHT'],
-             ['cpv', 'CPU VOICE: ' + ({ first: 'FIRST TIME', always: 'ALWAYS', off: 'OFF' })[AU.cpTalk]],
+             ['cpv', 'CPU VOICE: ' + (AU.cpTalk === 'off' ? 'OFF' : 'ON')],
              ['haptic', 'HAPTICS: ' + HAP_NAMES[HAP.level]],
              ['color', 'COLOR: ' + (GREEN ? 'GREEN' : 'WHITE')]];
   if (FS_OK) m.push(['full', 'FULL SCREEN: ' + (isFull() ? 'ON' : 'OFF')]);
@@ -3876,7 +3941,7 @@ function settingsMenu() {
 }
 function settingsAdjust(i, d) {       // d = +1 / -1, or 0 = tap: step up and wrap around
   const id = settingsMenu()[i][0];
-  if (id === 'cpv') { const L = ['first', 'always', 'off']; AU.cpTalk = L[(L.indexOf(AU.cpTalk) + (d || 1) + 3) % 3]; try { localStorage.setItem('ar_cpv', AU.cpTalk); } catch (e) {} sfx('select'); }
+  if (id === 'cpv') { AU.cpTalk = AU.cpTalk === 'off' ? 'always' : 'off'; try { localStorage.setItem('ar_cpv', AU.cpTalk); } catch (e) {} sfx('select'); }
   else if (id === 'haptic') { hapSet(HAP.level + (d || 1)); sfx('select'); }
   else if (id === 'music' || id === 'sfx') { const v = AU.vol[id]; setVol(id, d ? v + d : (v >= 10 ? 0 : v + 1)); sfx('select'); }
   else if (d === 0) menuActivate(i);
@@ -3962,7 +4027,7 @@ function drawRunner() {
 function drawTitle() {
   const rx = drawRunner(); UI_CX = Math.floor((rx + 2 + COLS) / 2);
   const top = Math.max(2, Math.floor(VROWS * 0.13));
-  let r = drawWaveLogo(TITLE_ART, top, TITLE_IN >= 0 ? t - TITLE_IN : 99);
+  let r = drawWaveLogo(TITLE_ART, top, TITLE_IN >= 0 && t >= TITLE_IN ? t - TITLE_IN : 99);   // t restarts at 0 on every new run: a stale TITLE_IN must not hide the logo
   const mEnd = drawMenu(titleItems(), r + 2);
   if (mEnd <= VROWS - 5) drawScroller(VROWS - 4);
   if (IOS_BROWSER) {   // iPhone Safari has no fullscreen API: the home-screen web app is the way
@@ -3971,6 +4036,7 @@ function drawTitle() {
   }
   const hs = 'HI-SCORE ' + pad(hiScore(), 6);
   gfill(COLS - hs.length - 3, 1, hs.length + 2, 1); gtext(hs, COLS - hs.length - 2, 1, 1);
+  if (diagPrev && localStorage.getItem('ar_diag') === '1') { const dl = diagPrev.slice(0, COLS - 6); gfill(2, VROWS - 3, dl.length + 2, 1); gtext(dl, 3, VROWS - 3, 0); }
   const v = GAME_VERSION;
   gfill(COLS - v.length - 3, VROWS - 2, v.length + 2, 1); gtext(v, COLS - v.length - 2, VROWS - 2, 0);
   UI_CX = null;
@@ -4019,7 +4085,7 @@ function drawEnd(art, items) {
 }
 function drawMission() {
   const sec = level.sec, ic = iconFor(sec);
-  const c0 = 3, c1 = COLS - 4, w = c1 - c0;
+  const c0 = 3 + SX, c1 = COLS - 4 - SX, w = c1 - c0;   // touch: pulled in symmetrically so the camera / rounded corners never cover the frame
   gbox(c0, 1, w, VROWS - 2, 0);
   const head = 'SECTION ' + sec.id + '.  ' + ic.ext;
   gtext(head, c0 + 4, 3, 1);
@@ -4100,7 +4166,7 @@ function cellAt(e) {
 }
 function menuActivate(i) {
   sfx('select');
-  if (state === 'paused') { if (i === 0) { state = 'play'; last = performance.now(); } else { stopVoice(); enterTitle(); } return; }
+  if (state === 'paused') { unpauseAudio(); if (i === 0) { state = 'play'; last = performance.now(); } else { stopVoice(); enterTitle(); } return; }
   if (state === 'title') {
     const id = titleMenu()[i][0];
     if (id === 'start') { sectorIdx = 0; camp = { active: true, score: 0, time: 0, deaths: 0 }; if (!window.__NO_BIG) startIntro(); else startTransfer(); }
@@ -4194,7 +4260,7 @@ const NAV_STATES = ['title', 'settings', 'slots', 'dev', 'win', 'over', 'paused'
 function drawNav() {
   navHit = [];
   if (!TOUCHUI() || !NAV_STATES.includes(state) || H > W || !menuHit.length || menuN() < 2) return;
-  const w = 9, h = 3, col = Math.min(Math.max(...menuHit.map(m => m.col1)) + 3, COLS - w - SX - 1), r0 = Math.min(menuHit[0].row0, VROWS - 2 * h - 3);
+  const w = 9, h = 3, col = Math.min(Math.max(...menuHit.map(m => m.col1)) + 3, COLS - w - SX - 1), mTop = menuHit[0].row0, mBot = Math.max(...menuHit.map(m => m.row1)), r0 = Math.max(0, Math.min(Math.floor((mTop + mBot) / 2 - (2 * h + 1) / 2), VROWS - 2 * h - 3));
   gbox(col, r0, w, h, 0); gtext('/\\', col + 3, r0 + 1, 1);
   gbox(col, r0 + h + 1, w, h, 0); gtext('\\/', col + 3, r0 + h + 2, 1);
   navHit.push({ col0: col, col1: col + w, row0: r0, row1: r0 + h, d: -1 }, { col0: col, col1: col + w, row0: r0 + h + 1, row1: r0 + 2 * h + 1, d: 1 });
@@ -4206,7 +4272,7 @@ function navTap(c) {
 function menuTap(c) {
   if (navTap(c)) return true;
   for (const m of menuHit) if (c.row >= m.row0 && c.row < m.row1 && c.col >= m.col0 && c.col < m.col1) {
-    if (!TOUCHUI() || menuSel === m.i) { menuSel = m.i; menuActivate(m.i); } else { menuSel = m.i; sfx('select'); }
+    menuSel = m.i; menuActivate(m.i);
     return true;
   }
   return false;
@@ -4230,7 +4296,7 @@ window.addEventListener('keydown', e => {
     if (k === 'Escape' || k === 'p') pauseGame();
     return;
   }
-  if (state === 'paused' && (k === 'Escape' || k === 'p')) { state = 'play'; last = performance.now(); return; }
+  if (state === 'paused' && (k === 'Escape' || k === 'p')) { unpauseAudio(); state = 'play'; last = performance.now(); return; }
   if (state === 'initials') {
     if (k === 'ArrowUp' || k === 'ArrowDown') { if (ini.pos < 3) ini.ch[ini.pos] = (ini.ch[ini.pos] + (k === 'ArrowUp' ? 1 : 25)) % 26; }
     else if (k === 'ArrowRight') ini.pos = Math.min(3, ini.pos + 1);
@@ -4251,7 +4317,7 @@ window.addEventListener('keyup', e => {
   if (k === 'x' || k === 'f' || k === 'Enter' || k === 'ArrowRight') press('shoot', false);
 });
 function audioHold(on) {   // leaving the app: silence everything (Web Audio + the iOS keep-alive element); coming back: resume
-  try { if (AU.ctx) { if (on) { const p = AU.ctx.suspend(); if (p && p.catch) p.catch(() => {}); } else { audioResume(); setTimeout(audioKick, 800); } } } catch (e) {}
+  try { if (AU.ctx) { if (on) { const p = AU.ctx.suspend(); if (p && p.catch) p.catch(() => {}); } else if (!AU.paused) { audioResume(); setTimeout(audioKick, 800); } } } catch (e) {}
   try { if (AU.keep) { if (on) AU.keep.pause(); else AU.keep.play().catch(() => {}); } } catch (e) {}
 }
 function restoreGraphics() { try { pruneStrips(); scaleKey = ''; applyScale(); } catch (e) {} }
@@ -4280,8 +4346,47 @@ function showErr(e) {   // a crash must never freeze the game silently: show it 
 }
 window.addEventListener('error', ev => showErr(ev.error || ((ev.message || 'error') + ' @' + String(ev.filename || '').split('/').pop() + ':' + ev.lineno + ':' + ev.colno)));
 window.addEventListener('unhandledrejection', ev => { const m = String(ev.reason && (ev.reason.message || ev.reason) || ''); if (/audio device|AudioContext|operation was aborted|interrupted/i.test(m)) { ev.preventDefault(); return; } showErr('promise: ' + (ev.reason && (ev.reason.stack || ev.reason.message) || ev.reason)); });
+
+// ---- keep the screen awake (screen wake lock, with a tiny looping video as fallback) while there was input in the last 60 s; then let the phone sleep
+const WAKE = { lock: null, last: performance.now(), vid: null, busy: false, how: 'off' };
+const NOSLEEP_MP4 = 'data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAANJbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAB9AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAnN0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAB9AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAfQAAAAAAABAAAAAAHrbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAoAAAAUABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABlm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAVZzdGJsAAAAtnN0c2QAAAAAAAAAAQAAAKZhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFUxhdmM2MC4zMS4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAALGF2Y0MBQsAK/+EAFWdCwAraewEQAAADABAAAAMAoPEiagEABGjOD8gAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAALUAAAC1AAAAAYc3R0cwAAAAAAAAABAAAACgAACAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAACgAAAAEAAAA8c3RzegAAAAAAAAAAAAAACgAAAoMAAAAJAAAACQAAAAkAAAAJAAAACQAAAAkAAAAJAAAACQAAAAkAAAAUc3RjbwAAAAAAAAABAAADeQAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjAuMTYuMTAwAAAACGZyZWUAAALcbWRhdAAAAm0GBf//adxF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjQgcjMxMDggMzFlMTlmOSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjMgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0wIHJlZj0xIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDE6MHgxIG1lPWhleCBzdWJtZT0yIHBzeT0xIHBzeV9yZD0xLjAwOjAuMDAgbWl4ZWRfcmVmPTAgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0wIDh4OGRjdD0wIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PTAgdGhyZWFkcz0xIGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MCB3ZWlnaHRwPTAga2V5aW50PTI1MCBrZXlpbnRfbWluPTUgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD0xMCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAAOZYiEBH///w9FAAEqv4AAAAAFQZogEfUAAAAFQZpAEfUAAAAFQZpgEfUAAAAFQZqAEfUAAAAFQZqgEfUAAAAFQZrAEfUAAAAFQZrgEfUAAAAFQZsAEPUAAAAFQZsgP9Q=';
+function wakeVideo(on) {
+  try {
+    if (on) {
+      if (!WAKE.vid) { const v = WAKE.vid = document.createElement('video'); v.src = NOSLEEP_MP4; v.muted = true; v.loop = true; v.setAttribute('playsinline', ''); v.setAttribute('muted', ''); v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.02;pointer-events:none;z-index:-1'; document.body.appendChild(v); }
+      if (WAKE.vid.paused) WAKE.vid.play().catch(() => {});
+      WAKE.how = 'video';
+    } else if (WAKE.vid && !WAKE.vid.paused) WAKE.vid.pause();
+  } catch (e) {}
+}
+async function wakeSync() {
+  if (WAKE.busy) return; WAKE.busy = true;
+  try {
+    const want = !document.hidden && performance.now() - WAKE.last < 60000;
+    if (want) {
+      if (navigator.wakeLock && !WAKE.lock) { try { WAKE.lock = await navigator.wakeLock.request('screen'); WAKE.how = 'api'; WAKE.lock.addEventListener('release', () => { WAKE.lock = null; }); console.log('[wake] screen wake lock on'); } catch (e) { WAKE.lock = null; console.log('[wake] api failed: ' + e); } }
+      if (!WAKE.lock) { wakeVideo(true); }
+    } else {
+      if (WAKE.lock) { try { await WAKE.lock.release(); } catch (e) {} WAKE.lock = null; }
+      wakeVideo(false); WAKE.how = 'off';
+    }
+  } catch (e) {}
+  WAKE.busy = false;
+}
+for (const ev of ['pointerdown', 'touchstart', 'keydown']) document.addEventListener(ev, () => { WAKE.last = performance.now(); wakeSync(); }, { passive: true });
+document.addEventListener('visibilitychange', () => { wakeSync(); });
+setInterval(wakeSync, 5000);
+let bbFrame = 0, bbClean = 0, diagPrev = '';
+try {   // black box: what was the previous session doing when it stopped? (read on launch, shown on the title screen only if it did not end cleanly)
+  const pv = JSON.parse(localStorage.getItem('ar_bb') || 'null');
+  if (pv && !pv.clean) { const d = new Date(pv.ts), hh = n => String(n).padStart(2, '0'); diagPrev = 'LAST SESSION ENDED: ' + pv.st + ' S' + pv.sec + ' AUDIO ' + pv.ctx + ' FRAME-AGE ' + pv.fa + 'MS ' + hh(d.getHours()) + ':' + hh(d.getMinutes()) + ':' + hh(d.getSeconds()) + (pv.hid ? ' HIDDEN' : ''); }
+} catch (e) {}
+function bbWrite(clean) { try { localStorage.setItem('ar_bb', JSON.stringify({ ts: Date.now(), st: state, sec: sectorIdx, ctx: AU.ctx && AU.ctx.state, fa: Math.round(performance.now() - bbFrame), hid: document.hidden ? 1 : 0, clean: clean ? 1 : 0 })); } catch (e) {} }
+setInterval(() => bbWrite(false), 1000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) bbWrite(true); });
+window.addEventListener('pagehide', () => bbWrite(true));
 function frame(now) {
-  requestAnimationFrame(frame);
+  requestAnimationFrame(frame); bbFrame = performance.now();
   try {
     let dt = (now - last) / 1000; last = now;
     if (dt > 0.1) dt = 0.1;
