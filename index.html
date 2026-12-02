@@ -22,7 +22,7 @@
 <canvas id="c"></canvas>
 <script>
 'use strict';
-const GAME_VERSION = 'v108';
+const GAME_VERSION = 'v109';
 let GREEN = false; try { GREEN = localStorage.getItem('ar_green') === '1'; } catch (e) {}   // SETTINGS: phosphor green or white characters
 let INK = '#fff', INK_RGB = [255, 255, 255];
 function setInk() { INK = GREEN ? '#86e063' : '#fff'; INK_RGB = GREEN ? [134, 224, 99] : [255, 255, 255]; }
@@ -161,6 +161,7 @@ let DPR = 1, W = 0, H = 0, CH = 10, CW = 6, ROWS = 32, COLS = 100;
 const TARGET_COLS = 100;
 const NEED_ROWS = { settings: 22, slots: 22, initials: 24, transfer: 22, mission: 26, title: 22, credits: 22, scores: 22, ending: 24, intro: 31, dev: 28, press: 22, boot: 22, play: 19, restore: 19, win: 22, over: 19, paused: 19 };
 let VROWS = 32, OY = 0, scaleKey = '';
+let SX = 0, SY = 0;   // safe margins (cells) for touch devices: rounded screen corners, notch and phone cases cover the edges
 const FIRST = 32, LAST = 126, NG = LAST - FIRST + 1;
 let atlas = null, atlas2 = null, fontsReady = false;
 const BIG = !window.__NO_BIG;   // double-size menu text (the terminal edition has no sub-cell sizes)
@@ -228,6 +229,7 @@ function applyScale() {
   COLS = Math.ceil(W / CW);
   VROWS = Math.floor(H / CH + 0.001);
   OY = Math.max(0, ROWS * CH - H);
+  { const touch = (navigator.maxTouchPoints || 0) > 0; SX = touch ? 4 : 0; SY = touch ? 1 : 0; }
   if (fontsReady) { buildAtlas(); buildAtlas2(); }
 }
 window.addEventListener('resize', resize);
@@ -804,6 +806,8 @@ const VOICE_B64 = {"title": "SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAA
 const AU = { ctx: null, master: null, music: null, sfx: null, voice: null, on: true, song: null, songStep: 0, nextT: 0,
              buf: {}, ready: null, voiceSrc: [], span: {}, duckUntil: 0, pulse: {} };
 AU.on = true;
+AU.cpTalk = 'first'; AU.heard = {};      // CPU voice: 'first' = every line once, then silent; 'always'; 'off'
+try { AU.cpTalk = localStorage.getItem('ar_cpv') || 'first'; AU.heard = JSON.parse(localStorage.getItem('ar_heard') || '{}') || {}; } catch (e) {}
 AU.vol = { music: 10, sfx: 10 };
 try { AU.vol.music = +(localStorage.getItem('ar_vm') ?? 10); AU.vol.sfx = +(localStorage.getItem('ar_vs') ?? 10); } catch (e) {}
 
@@ -820,7 +824,7 @@ function iosAudioSession() {   // iOS: treat the page as media playback so the s
 }
 function audioUnlock() {
   iosAudioSession();
-  if (AU.ctx) { if (AU.ctx.state === 'suspended') AU.ctx.resume(); return; }
+  if (AU.ctx) { if (AU.ctx.state !== 'running') audioResume(); return; }
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
   const c = AU.ctx = new AC();
@@ -839,14 +843,37 @@ function audioUnlock() {
   const nb = c.createBuffer(1, c.sampleRate * 0.5, c.sampleRate), nd = nb.getChannelData(0);
   for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
   AU.noise = nb;
-  AU.ready = Promise.all(Object.entries(VOICE_B64).map(([k, b64]) => {
+  AU.ready = Object.keys(AU.buf).length ? Promise.resolve() : Promise.all(Object.entries(VOICE_B64).map(([k, b64]) => {
     const bin = atob(b64), u = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
     return new Promise(res => c.decodeAudioData(u.buffer, b => { AU.buf[k] = b; try { const d = b.getChannelData(0); let a = 0, z = d.length - 1; while (a < z && Math.abs(d[a]) < 0.02) a++; while (z > a && Math.abs(d[z]) < 0.02) z--; AU.span[k] = [a / b.sampleRate, z / b.sampleRate]; } catch (e) {} res(); }, () => res()));
   }));
-  setInterval(musicTick, 25);
-  if (c.state === 'suspended') c.resume();
+  if (!AU.tick) AU.tick = setInterval(musicTick, 25);
+  AU.nextT = c.currentTime + 0.06; AU.songStep = 0;
+  audioResume();
 }
+function audioResume() {   // never let a failed resume ('Failed to start the audio device') surface as an error box
+  const c = AU.ctx; if (!c) return;
+  try { const p = c.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+}
+function audioRebuild() {
+  try { console.log('[audio] rebuild, old state ' + (AU.ctx && AU.ctx.state)); } catch (e) {}  // iOS can leave the context dead after the app was in the background: build a fresh one, keep decoded voices and the current song
+  if (!AU.ctx || AU.rebuilding) return;
+  AU.rebuilding = true;
+  const old = AU.ctx; AU.ctx = null; AU.voiceSrc = []; AU.pulse = {}; AU.echo = null;
+  try { const p = old.close(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+  try { audioUnlock(); } catch (e) {}
+  setTimeout(() => { AU.rebuilding = false; }, 1500);
+}
+function audioKick() {     // called on every touch and when the app comes back: make sure sound really runs
+  const c = AU.ctx; if (!c) return;
+  if (c.state !== 'running') {
+    audioResume();
+    setTimeout(() => { if (AU.ctx === c && c.state !== 'running' && !document.hidden) audioRebuild(); }, 700);
+  }
+}
+document.addEventListener('touchend', audioKick, { passive: true });
+document.addEventListener('pointerdown', audioKick, { passive: true });
 function setVol(kind, v) {
   v = Math.max(0, Math.min(10, v)); AU.vol[kind] = v;
   try { localStorage.setItem(kind === 'music' ? 'ar_vm' : 'ar_vs', v); } catch (e) {}
@@ -1079,6 +1106,13 @@ function sayLines(keys, delay, gap) {
   const out = [];
   if (!AU.ctx) return out;
   stopVoice();
+  if (AU.cpTalk === 'off' || (AU.cpTalk === 'first' && keys.every(k => AU.heard[k]))) {   // no voice and no ducking: only a quick text timeline for the captions
+    let tq = (delay || 0) * 0.4;
+    for (const k of keys) { const b = AU.buf[k], d = (b ? b.duration : 2.5) * 0.3; out.push({ key: k, start: tq, dur: d }); tq += d + 0.15; }
+    return out;
+  }
+  for (const k of keys) AU.heard[k] = 1;
+  try { localStorage.setItem('ar_heard', JSON.stringify(AU.heard)); } catch (e) {}
   let tt = AU.ctx.currentTime + (delay || 0);
   const wins = [];
   for (const k of keys) {
@@ -1454,7 +1488,11 @@ let ping = null, pingNext = 0;
 let runTime = 0;
 const input = { jump: false, shoot: false, jumpPressed: false, shootPressed: false };
 
+function pruneStrips() {   // free the pre-rendered background canvases (iOS has a hard canvas-memory budget and may also blank them while the app is in the background); they rebuild on the next draw
+  for (const k of Object.keys(stripCache)) { const st = stripCache[k]; try { st.cv.width = 0; st.cv.height = 0; } catch (e) {} delete stripCache[k]; }
+}
 function newRun() {
+  pruneStrips();
   buildLevel();
   camX = 0; t = 0; runTime = 0;
   MAX_HP = 3;
@@ -1524,11 +1562,11 @@ function onWin() {
     const key = 'ar_stars_' + level.sec.id, old = +(localStorage.getItem(key) || 0);
     localStorage.setItem(key, old | P.stars.reduce((a, b, i) => a | (b ? 1 << i : 0), 0));
   } catch (e) {}
-  startRestore();
+  haptic('success'); startRestore();
 }
 function onOver() {
   secDeaths++; camp.deaths++;
-  state = 'over'; menuSel = 0;
+  state = 'over'; menuSel = 0; haptic('error');
   jingle('over');
   sayLines(['over'], 0.9, 0.3);
 }
@@ -1579,14 +1617,39 @@ function burst(str, x, y, n) {
     parts.push({ x, y, vx: (Math.random() - 0.3) * 18, vy: -Math.random() * 16 - 4, ch, life: 0.8 + Math.random() * 0.5 });
   }
 }
-function vibrate(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} }
+// ---- haptics: native Capacitor Haptics plugin in the iOS app (Android falls back to navigator.vibrate). SETTINGS: OFF / LOW / MEDIUM / HEAVY
+const HAP_NAMES = ['OFF', 'LOW', 'MEDIUM', 'HEAVY'];
+const HAP = { level: 2 };
+try { const v = localStorage.getItem('ar_hap'); if (v !== null) HAP.level = Math.max(0, Math.min(3, +v || 0)); } catch (e) {}
+const hapPlugin = () => { try { return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Haptics) || null; } catch (e) { return null; } };
+function hapSet(v) { HAP.level = ((v % 4) + 4) % 4; try { localStorage.setItem('ar_hap', String(HAP.level)); } catch (e) {} haptic('medium'); }
+let hapLast = 0;
+function haptic(kind) {   // kinds: light (jump, small pickups), medium (kills, letters), heavy (big blast), damage (you got hit: a strong buzz), error (death), success (sector clear)
+  if (!HAP.level) return;
+  const pl = hapPlugin(), now = performance.now();
+  if (kind !== 'damage' && kind !== 'error' && kind !== 'success' && now - hapLast < 40) return;
+  hapLast = now;
+  const shift = HAP.level - 2, STY = ['LIGHT', 'MEDIUM', 'HEAVY'];
+  const imp = (base, delay) => setTimeout(() => { try { if (pl) pl.impact({ style: STY[Math.max(0, Math.min(2, base + shift))] }); else if (navigator.vibrate) navigator.vibrate([12, 25, 45][base]); } catch (e) {} }, delay || 0);
+  const notif = type => { try { if (pl) pl.notification({ type }); else if (navigator.vibrate) navigator.vibrate(type === 'ERROR' ? [60, 40, 120] : [20, 30, 20]); } catch (e) {} };
+  if (kind === 'light') imp(0);
+  else if (kind === 'medium') imp(1);
+  else if (kind === 'heavy') imp(2);
+  else if (kind === 'damage') {
+    if (HAP.level === 3) { try { if (pl) pl.vibrate({ duration: 350 }); else if (navigator.vibrate) navigator.vibrate(300); } catch (e) {} }
+    const n = HAP.level === 1 ? 2 : 4; for (let i = 0; i < n; i++) imp(2, i * 65);
+  }
+  else if (kind === 'error') notif('ERROR');
+  else if (kind === 'success') notif('SUCCESS');
+}
+function vibrate(ms) { haptic(ms >= 100 ? 'heavy' : ms >= 40 ? 'medium' : 'light'); }
 
 const hurtLog = [];
 function hurt(kind, by) {
   if ((P.inv > 0 || P.star > 0) && kind !== 'fall' && kind !== 'crush') return;
   if (kind === 'crush') P.lives = 1;
   hurtLog.push([kind, by || '', Math.round(px())]);
-  P.lives--; P.hits++; flash = 0.12; shake = 0.25; vibrate(80); sfx('hit');
+  P.lives--; P.hits++; flash = 0.12; shake = 0.25; haptic('damage'); sfx('hit');
   burst('*#+', px() + 2, P.y - 2, 10);
   if (P.lives <= 0) { onOver(); return; }
   P.inv = 1.6;
@@ -1647,9 +1710,9 @@ function update(dt) {
   P.buffer -= dt; P.coyote -= dt;
   if (P.ground) P.coyote = 0.09;
   if (P.ground) P.airJumps = 1;
-  if (P.buffer > 0 && P.coyote > 0) { P.vy = -JUMP_V; P.ground = false; P.coyote = 0; P.buffer = 0; sfx('jump'); }
+  if (P.buffer > 0 && P.coyote > 0) { P.vy = -JUMP_V; P.ground = false; P.coyote = 0; P.buffer = 0; sfx('jump'); haptic('light'); }
   else if (P.buffer > 0 && !P.ground && P.airJumps > 0) {          // double jump
-    P.vy = -AIR_JUMP_V; P.airJumps--; P.buffer = 0; P.flip = 0.22; sfx('jump2');
+    P.vy = -AIR_JUMP_V; P.airJumps--; P.buffer = 0; P.flip = 0.22; sfx('jump2'); haptic('light');
     for (let i = 0; i < 5; i++) parts.push({ x: X + 2 + Math.random() * 2, y: P.y, vx: (Math.random() - 0.5) * 10, vy: 4 + Math.random() * 6, ch: "'.'-."[i], life: 0.35 });
   }
   P.flip -= dt;
@@ -2239,6 +2302,16 @@ function drawThanks(tt) {                        // THANK / YOU: the whole spect
     } });
   };
   word(THANK, top, 0.3); word(YOU, top + THANK.length + 1, 1.6);
+  // one red balloon rises on each side, bottom to top (they are slightly out of step, and sway)
+  { const sc = ending.sch, dur = Math.max(4, (sc.ty1 - sc.ty0) * 0.92), BAL = [' ,--. ', '(    )', '(    )', ' `.,\' ', '  \\/  ', '  /   ', '  \\   ', '  /   '];
+    const mL = Math.floor((COLS - wmax) / 2), xs = [Math.max(1, Math.floor(mL / 2) - 3), Math.min(COLS - 7, COLS - Math.floor(mL / 2) - 3)];
+    xs.forEach((bx, k) => {
+      const t0 = k * 0.7, p = (tt - t0) / (dur - t0); if (p < 0 || p > 1) return;
+      const y = VROWS + 1 - p * (VROWS + BAL.length + 1), sway = Math.round(Math.sin(tt * 1.3 + k * 2) * 1.2);
+      BAL.forEach((line, i) => { const r = Math.round(y) + i; if (r < 0 || r >= VROWS) return;
+        for (let j = 0; j < line.length; j++) { const ch = line.charCodeAt(j); if (ch <= 32) continue;
+          fxGlyph(ch, bx + j + (i > 3 ? sway : 0), r, i < 5 ? (j >= 2 && j <= 3 && i === 1 ? [255, 120, 120] : [226, 28, 40]) : [190, 190, 190], 1); } });
+    }); }
   fxEnd();
 }
 function drawSmiley(tt) {                        // the happy smiley from the reference: every ink cell yellow, it blinks
@@ -2387,6 +2460,7 @@ function render() {
     drawMenu(['CONTINUE', 'MENU'], r + 1);
   }
 
+  drawNav();
   if (fadeIn > 0 && state === 'play') drawFade(Math.min(1, fadeIn / 0.55));
   if (flash > 0) { ctx.globalCompositeOperation = 'difference'; ctx.fillStyle = INK; ctx.fillRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over'; }
 }
@@ -2430,7 +2504,7 @@ const ICON_SYM = {
   PPT: pieSym(),
   PDF: ['    ____    ', '   /    \\   ', '  |  __  |  ', ' +--------+ ', ' |   ()   | ', ' |   ||   | ', ' +--------+ '],
   JPG: ['   \\ | /    ', '  -- O --   ', '   / | \\    ', '      /\\    ', '   /\\/  \\/\\  ', ' /          \\ ', '/____________\\'],
-  MP3: ['    ,--.    ', '    |  |__  ', '    |  |__| ', '  __|  |    ', ' (o_)__/     ', '            ', '~/\\_/\\_/\\/\\~'],
+  MP3: ['       |\\   ', '       | \\  ', '       |  ) ', '       |    ', '       |    ', '  (o_)_|    ', '~/\\_/\\_/\\/\\~'],
   ZIP: ['  ______      ', ' /      \\_____ ', '|  :|         |', '|  :|         |', '|  [#]        |', '|  [|]        |', '|______________|'],
   AVI: ['    _____    ', '   /  |\\  \\   ', '  |   | \\  |  ', '  |   | /  |  ', '   \\  |/  /   ', '    -----    '],
   EXE: ['+-----------+', '| _ [] X    |', '+-----------+', '|   \\___/   |', '|    \\ /    |', '|    / \\    |', '|   /___\\   |', '+-----------+'],
@@ -2543,7 +2617,7 @@ const SAD_B = ["    .-'''-.", "  .'       '.", " /  --   --  \\", " |           
 const HAPPY = ["                      ,  ,,,, ,,", "                  .;;i;;;;;;,;;;;i;;,,", "              ,ri:i,              . ,:rii", "            iiii                       .,iii", "          ;;;;                            ,;;,", "       .i;,i,.           . .                ,;r;", "      :i,,,       .   .   . .         .   .  .i,i", "     ;,,,;,  ,     ,  ,  , ,   ,     , , .   ,,,,;,", "    ;,,,, .  , ,, ,,  ,  ,  , ,   ,   ,   ,   ,,,,;i", "   i,, ,,,.  .           . .. .. .        .  . ,,,.i,", "  ;r;,,,, ,       7r       ,, ,,    ,r    ,  ., , ,,;.", " ,;,,, ,,,., .  kJBBBi   .  , .,  iiMMBY ..  ,,, ,,,,;", " ;;,,.,., , ,. rMJUUiU.  . .. ., 'UiMUBUi .  ,, , ,.,,;", " ;,,,, ,,,,, , BMBBBBBL  ,  , ,, BBBMBBBi ,,,, , ,,, ;;", ";,, ,,,,, , ,, BMBBBBBL  , ,, ,, UBBMBBBJ , , , , ,,,,;", ";;,,,, ,,,., . 'MuUUUU   ,  , ,, ;UMMUBU  ,, , , ,,,,,;,", "i,, ,,,., , ,.  ruUUU   ,.,., ,,  iiUUY.  , ,., , ,,,,i,", ";;,,,,,,,,,, ,     ,  ,, , ,,,,,     ,   ,,, , , ,,,,,,;", ";,, ,,,,, ,   ,   .   , , , , ,,  ,    ,, , ,., ,,,,,,;,", ",:,,., ,.    . , ,., ,., , ,.,., ,., ,., ,.  . , ,,, :;", " ;;,,,,,, UB7,  , ,,, , ,,,,, ,,, , ,,,,, ,'7,  , ,,,,;", " ;,,,, ,,7BiG    ,., ,., , ,,,,, ,,, , ,   iBB' ,,,;,;,", "  ;,i,,.,  iUUr   .., , ,., , ,,, , ,,   ,Ui,.r , i,i;", "  ii,,,i, .  uJU,  .  .  , ,.,., ,.    iEUL  . , ,,ii.", "   r;,;,;,,   rBMBY,     ,  , ,,     YBBB,    ,,;,;;,", "    ;;,;,,,i .   JUUBU7i       .;LEiMUL,  ., ,,,,;;,", "     ,r,,,: ,.,    iiUUiUUUUMJUUUUUui     ,,,.i,i:.", "       ;;;,, ; ,,,,,    ,i,'iL;,     , ,,,,;,;,;;", "        ;;;,,,,,, ,,, ,     , ,, ., ,,;,;,,,;;r", "          ,iii,r,;,,,,., , ,,,.,,,,,,,,,,;;Li,", "            ,;;;;,;,;,,,;,,,;,;,;,,,;,;;i;;", "                ;;;;;;;;,;,;,;,;;;;;;i;;", "                  ..,;;ii;rii;i:i;;,", "", "", "                               ,", "          . ,,riir''''L,JYujUYjYiLL''''ii;;  ."];
 const HAPPY_B = ["                      ,  ,,,, ,,", "                  .;;i;;;;;;,;;;;i;;,,", "              ,ri:i,              . ,:rii", "            iiii                       .,iii", "          ;;;;                            ,;;,", "       .i;,i,.           . .                ,;r;", "      :i,,,       .   .   . .         .   .  .i,i", "     ;,,,;,  ,     ,  ,  , ,   ,     , , .   ,,,,;,", "    ;,,,, .  , ,, ,,  ,  ,  , ,   ,   ,   ,   ,,,,;i", "   i,, ,,,.  .           . .. .. .        .  . ,,,.i,", "  ;r;,,,, ,                ,, ,,    ,     ,  ., , ,,;.", " ,;,,, ,,,., .           .  , .,         ..  ,,, ,,,,;", " ;;,,.,., , ,.        .  . .. ., '        .  ,, , ,.,,;", " ;,,,, ,,,,, ,           ,  , ,,          ,,,, , ,,, ;;", ";,, ,,,,, , ,,           , ,, ,,          , , , , ,,,,;", ";;,,,, ,,,., . '         ,  , ,, ;        ,, , , ,,,,,;,", "i,, ,,,.,-------------- ,.,., ,,--------------- , ,,,,i,", ";;,,,,,,,,,, ,     ,  ,, , ,,,,,     ,   ,,, , , ,,,,,,;", ";,, ,,,,, ,   ,   .   , , , , ,,  ,    ,, , ,., ,,,,,,;,", ",:,,., ,.    . , ,., ,., , ,.,., ,., ,., ,.  . , ,,, :;", " ;;,,,,,,    ,  , ,,, , ,,,,, ,,, , ,,,,, ,' ,  , ,,,,;", " ;,,,, ,,   G    ,., ,., , ,,,,, ,,, , ,      ' ,,,;,;,", "  ;,i,,.,         .., , ,., , ,,, , ,,   ,  ,.  , i,i;", "  ii,,,i, .  uJU,  .  .  , ,.,., ,.    iEUL  . , ,,ii.", "   r;,;,;,,   rBMBY,     ,  , ,,     YBBB,    ,,;,;;,", "    ;;,;,,,i .   JUUBU7i       .;LEiMUL,  ., ,,,,;;,", "     ,r,,,: ,.,    iiUUiUUUUMJUUUUUui     ,,,.i,i:.", "       ;;;,, ; ,,,,,    ,i,'iL;,     , ,,,,;,;,;;", "        ;;;,,,,,, ,,, ,     , ,, ., ,,;,;,,,;;r", "          ,iii,r,;,,,,., , ,,,.,,,,,,,,,,;;Li,", "            ,;;;;,;,;,,,;,,,;,;,;,,,;,;;i;;", "                ;;;;;;;;,;,;,;,;;;;;;i;;", "                  ..,;;ii;rii;i:i;;,", "", "", "                               ,", "          . ,,riir''''L,JYujUYjYiLL''''ii;;  ."];
 const FLOPPY = [" ___________________________. ", "|;;|                     |;;||", "|[]|---------------------|[]||", "|;;|                     |;;||", "|;;|                     |;;||", "|;;|                     |;;||", "|;;|                     |;;||", "|;;|                     |;;||", "|;;|                     |;;||", "|;;|_____________________|;;||", "|;;;;;;;;;;;;;;;;;;;;;;;;;;;||", "|;;;;_______________ ;;;;;;;||", "|;;;|  ___          |;;;;;;;||", "|;;;| |;;;|         |;;;;;;;||", "|;;;| |;;;|         |;;;;;;;||", "|;;;| |;;;|         |;;;;;;;||", "|;;;| |;;;|         |;;;;;;;||", "|;;;| |___|         |;;;;;;;||", "\\___|_______________|_______||", " ~~~^^^^^^^^^^^^^^^^^~~~~~~~~ "];
-const FLOPPY_S = [" ___________________ ", "|;;|             |;;|", "|[]|-------------|[]|", "|;;|_____________|;;|", "|;;;;;;;;;;;;;;;;;;;|", "|;;;;___________;;;;|", "|;;;;|   ___   |;;;;|", "|;;;;|   |;|   |;;;;|", "|;;;;|   |;|   |;;;;|", "|;;;;|   |;|   |;;;;|", "|;;;;|   |_|   |;;;;|", "\\____|_________|____/"];
+const FLOPPY_S = [" ___________________ ", "|;;|             |;;|", "|[]|-------------|[]|", "|;;|_____________|;;|", "|;;;;;;;;;;;;;;;;;;;|", "|;;___________;;;;;;|", "|;;| ___     |;;;;;;|", "|;;| |;|     |;;;;;;|", "|;;| |;|     |;;;;;;|", "|;;| |;|     |;;;;;;|", "|;;| |_|     |;;;;;;|", "\\__|_________|______/"];
 const JPG_DOG = ["                                  @@@@@@@@@@%%%@", "     @                        @@%%%%@@%%%%%.-%@%@", "   #+.@+                    @%%%%%%@@%%%%**%.=%#@", "   @..@+                     @%%%%%@%%%#*%%%%.%%@", "  @...@+                        @@@%%%%%@%.%%.=@@", "  @...@+                        @.%%%+#%%%%%.....:@", "  @...@+                      **..#%++++++-=....+++@#", "  @..%%@*                    @....--*+++=.......@@@*@", "   @%%%%@@@........%%%%%%*.........---+=:..@@-..++:@=", "    @%%%+.....%....%%%%%%#..........---=+*@@@@@@@@", "     @=:...%%.....%%%%%%%%%..........---*@", "    @.............%%%%%%%%%...........-=*@", "    @..............%%%%%%#............:*%", "    @.........--...................-.--*%", "    @:........+---::::......-:.....+:-%*", "    @-.......-%####:-:-------*.....-+@+", "   @-......--@==-==@  @@@@@@@%+-....@", " @.....:-+@@@+----@         @++@--...:##", " @...=#%%#  @=--=@         =@-==%=:...**+", "@...@       @=--=@       +@+---=@=@-...+%", "@...@-        @---%@    #%----@     @....:@@", " @.-.@         @----@                @=:..-.@", " %@@@@          @@%%%                 %@%%%%%"];   // the dog (Eric's art, transcribed cell by cell from his image and checked against it)
 const JPG_DOLPHIN = ["                                                 .;", "                                               .`;'", "                                           . ` ;;'", "                                  . ` `  `   ;;;'", "                                `       @  ;;;", "                             `            ;;;", "                           `            ;;;;", "                         `            ;;;;;.", "                       `           .;;;;;;**.", "                      `          ;`* .;;; `**.", "                    `           ;;`****.    '*.", "               '** `           ;;;;'****.    .", "             '****`            ;;;;;`***.", "           '*****`           ;;;;;;  `**.", "            ` **`          ;;;;;;;    .*", "             `*`         ;;;;;;;;", "              `        ;;;;;;;;", "              `      ;;;;;;;;", "            `      ;;;;;;;", "           `     ;;;;;;    . *", "         `      ;;;;      ***", "         .     ;;       ***", "  * *    .    ;;      **", "***  *    ` .;;     **", " **        .****.       * *", "*       . * ^^ *'.   *  ****", "  * *               *     ****", "***  *        *             ***", "***           **", " *            ***", "               ***", "               **"];
 const JPG_DINO = ["                                              ____", "  ___                                      .-~. /_\"-._", " `-._~-.                                  / /_ \"~o\\  :Y", "     \\  \\                                / : \\~x.  ` ')", "      ]  Y                              /  |  Y< ~-.__j", "     /   !                        _.--~T : l  l<  /.-~", "    /   /                 ____.--~ .   ` l /~\\ \\<|Y", "   /   /             .-~~\"        /| .    ',-~\\ \\L|", "  /   /             /     .^   \\ Y~Y \\.^>/l_   \"--'", " /   Y           .-\"(  .  l__  j_j l_/ /~_.-~    .", "Y    l          /    \\  )    ~~~.\" / `/\"~ / \\.__/l_", "|     \\     _.-\"      ~-{__     l  :  l._Z~-.___.--~", "|      ~---~           /   ~~\"---\\_  ' __[>", "l  .                _.^   ___     _>-y~", " \\  \\     .      .-~   .-~   ~>--\"  /", "  \\  ~---\"            /     ./  _.-'", "   \"-.,_____.,_  _.--~\\     _.-~", "               ~~     (   _}", "                      `. ~(", "                        )  \\", "                       /,`--'~\\--'~\\"];   // dinosaur (Eric's art, right-hand figure and signature removed)
@@ -3636,45 +3710,45 @@ function drawPlayer() {
 function pad(n, l) { return String(n).padStart(l, '0'); }
 function drawHUD() {
   let lives = ''; for (let i = 0; i < MAX_HP; i++) lives += i < P.lives ? '[<3]' : '[  ]';   // health: 3 boxes
-  gfill(1, 0, lives.length + 2, 1); gtext(lives, 2, 0, 1);
+  gfill(1 + SX, SY, lives.length + 2, 1); gtext(lives, 2 + SX, SY, 1);
   if (P.auto > 0) {
     const k = Math.ceil(P.auto / AUTO_TIME * 10), a = 'AUTO [' + '#'.repeat(k) + '.'.repeat(10 - k) + ']';
-    gfill(1, 1, a.length + 2, 1); gtext(a, 2, 1, Math.floor(t * 8) % 2 && P.auto < 1.5 ? 0 : 1);
+    gfill(1 + SX, 1 + SY, a.length + 2, 1); gtext(a, 2 + SX, 1 + SY, Math.floor(t * 8) % 2 && P.auto < 1.5 ? 0 : 1);
   }
   {
-    let hr = P.auto > 0 ? 2 : 1;
-    const bar = (label, v, max) => { const k = Math.max(0, Math.ceil(v / max * 8)), a = label + ' [' + '#'.repeat(k) + '.'.repeat(8 - k) + ']'; gfill(1, hr, a.length + 2, 1); gtext(a, 2, hr, 1); hr++; };
+    let hr = (P.auto > 0 ? 2 : 1) + SY;
+    const bar = (label, v, max) => { const k = Math.max(0, Math.ceil(v / max * 8)), a = label + ' [' + '#'.repeat(k) + '.'.repeat(8 - k) + ']'; gfill(1 + SX, hr, a.length + 2, 1); gtext(a, 2 + SX, hr, 1); hr++; };
     if (P.star > 0) bar('STAR ', P.star, 5);
     if (P.boost > 0) bar('SPEED', P.boost, 4);
     if (P.wpnT > 0) bar(P.wpn.toUpperCase().padEnd(5), P.wpnT, 14);
   }
   if (level.mb && level.mb.act && !level.mb.dead) {
     const m = level.mb, n = 24, k = Math.max(0, Math.ceil(m.hp / m.max * n)), a = MB[m.key].name + ' [' + '#'.repeat(k) + '.'.repeat(n - k) + ']';
-    const c = Math.floor((COLS - a.length) / 2); gfill(c - 1, 2, a.length + 2, 1); gtext(a, c, 2, 1);
+    const c = Math.floor((COLS - a.length) / 2); gfill(c - 1, 2 + SY, a.length + 2, 1); gtext(a, c, 2 + SY, 1);
   }
   if (level.boss) {
     const B = level.boss, n = 20, k = Math.max(0, Math.ceil(B.hp / B.max * n));
     const s = 'THE WORM [' + '#'.repeat(k) + '.'.repeat(n - k) + ']';
-    gfill(center(s) - 1, 1, s.length + 2, 1); gtext(s, center(s), 1, B.open && Math.floor(t * 8) % 2 ? 3 : 1);
+    gfill(center(s) - 1, 1 + SY, s.length + 2, 1); gtext(s, center(s), 1 + SY, B.open && Math.floor(t * 8) % 2 ? 3 : 1);
     const wp = 'WEAK POINT: ' + CMD_SENT[Math.min(6, Math.floor((1 - B.hp / B.max) * 7))];
-    gfill(center(wp) - 1, 2, wp.length + 2, 1); gtext(wp, center(wp), 2, 0);
+    gfill(center(wp) - 1, 2 + SY, wp.length + 2, 1); gtext(wp, center(wp), 2 + SY, 0);
   } else {
     const w = level.sec.word.split('').map((c, i) => P.letters[i] ? c : '_').join(' ');
     const s = '[ ' + w + ' ]', col = center(s);
-    gfill(col - 1, 1, s.length + 2, 1);
-    gtext(s, col, 1, P.letterFlash > 0 && Math.floor(t * 12) % 2 ? 3 : 1);
+    gfill(col - 1, 1 + SY, s.length + 2, 1);
+    gtext(s, col, 1 + SY, P.letterFlash > 0 && Math.floor(t * 12) % 2 ? 3 : 1);
   }
   if (P.hint && t - P.hint.t0 < 3.4) {
     const s = P.hint.text, n = Math.min(s.length, Math.floor((t - P.hint.t0) * 40)), col = center(s);
-    gfill(col - 1, 3, s.length + 2, 1); gtext(s.slice(0, n), col, 3, 1);
+    gfill(col - 1, 3 + SY, s.length + 2, 1); gtext(s.slice(0, n), col, 3 + SY, 1);
   }
   const gems = '<> ' + pad(P.gems, 3);
-  gfill(COLS - gems.length - 3, 0, gems.length + 2, 1); gtext(gems, COLS - gems.length - 2, 0, 1);
+  gfill(COLS - gems.length - 3 - SX, SY, gems.length + 2, 1); gtext(gems, COLS - gems.length - 2 - SX, SY, 1);
   if (!level.boss) {
     const n = 24, p = Math.min(1, px() / level.IDOL_X), k = Math.floor(p * n);
     let bar = '[' + '='.repeat(k) + '>' + '.'.repeat(n - k) + '@]';
     if (level.sec.bg === 'exe') { const pc = Math.min(99, Math.floor(p * 100)); bar = 'DELETING SETUP.EXE [' + '#'.repeat(k) + '.'.repeat(n - k) + '] ' + pc + '%'; }   // the file is being erased while you run through it
-    gfill(center(bar) - 1, 0, bar.length + 2, 1); gtext(bar, center(bar), 0, level.sec.bg === 'exe' && p > 0.88 && Math.floor(t * 4) % 2 ? 1 : 0);
+    gfill(center(bar) - 1, SY, bar.length + 2, 1); gtext(bar, center(bar), SY, level.sec.bg === 'exe' && p > 0.88 && Math.floor(t * 4) % 2 ? 1 : 0);
   }
 }
 
@@ -3690,7 +3764,7 @@ function drawButton(r, icon, label, down) {
   gtext(icon, r.col + Math.floor((r.w - icon.length) / 2), r.row + 1, down ? 3 : 1);
   gtext(label, r.col + Math.floor((r.w - label.length) / 2), r.row + 3, mode);
 }
-const pauseRect = () => ({ col: COLS - 9, row: 0, w: 8, h: 3 });
+const pauseRect = () => ({ col: COLS - 9 - SX, row: SY, w: 8, h: 3 });
 function drawPauseBtn() { const r = pauseRect(); gbox(r.col, r.row, r.w, r.h, 0); gtext('II', r.col + 3, r.row + 1, 1); }
 function pauseGame() { input.jump = false; input.shoot = false; activePtr.clear(); state = 'paused'; menuSel = 0; sfx('select'); }
 function drawButtons() {
@@ -3793,6 +3867,8 @@ const bar10 = v => '#'.repeat(v) + '.'.repeat(10 - v);
 function settingsMenu() {
   const m = [['music', 'MUSIC ' + bar10(AU.vol.music)], ['sfx', 'SFX   ' + bar10(AU.vol.sfx)],
              ['buttons', swapButtons ? 'JUMP RIGHT  FIRE LEFT' : 'JUMP LEFT  FIRE RIGHT'],
+             ['cpv', 'CPU VOICE: ' + ({ first: 'FIRST TIME', always: 'ALWAYS', off: 'OFF' })[AU.cpTalk]],
+             ['haptic', 'HAPTICS: ' + HAP_NAMES[HAP.level]],
              ['color', 'COLOR: ' + (GREEN ? 'GREEN' : 'WHITE')]];
   if (FS_OK) m.push(['full', 'FULL SCREEN: ' + (isFull() ? 'ON' : 'OFF')]);
   m.push(['back', 'BACK']);
@@ -3800,7 +3876,9 @@ function settingsMenu() {
 }
 function settingsAdjust(i, d) {       // d = +1 / -1, or 0 = tap: step up and wrap around
   const id = settingsMenu()[i][0];
-  if (id === 'music' || id === 'sfx') { const v = AU.vol[id]; setVol(id, d ? v + d : (v >= 10 ? 0 : v + 1)); sfx('select'); }
+  if (id === 'cpv') { const L = ['first', 'always', 'off']; AU.cpTalk = L[(L.indexOf(AU.cpTalk) + (d || 1) + 3) % 3]; try { localStorage.setItem('ar_cpv', AU.cpTalk); } catch (e) {} sfx('select'); }
+  else if (id === 'haptic') { hapSet(HAP.level + (d || 1)); sfx('select'); }
+  else if (id === 'music' || id === 'sfx') { const v = AU.vol[id]; setVol(id, d ? v + d : (v >= 10 ? 0 : v + 1)); sfx('select'); }
   else if (d === 0) menuActivate(i);
 }
 // ---------- save slots (3), floppy icon, arcade high-score table
@@ -4035,6 +4113,7 @@ function menuActivate(i) {
     if (id === 'color') { GREEN = !GREEN; setInk(); try { localStorage.setItem('ar_green', GREEN ? '1' : '0'); } catch (e) {} location.reload(); }
     else if (id === 'buttons') { swapButtons = !swapButtons; try { localStorage.setItem('lg_swap', swapButtons ? '1' : '0'); } catch (e) {} }
     else if (id === 'full') { toggleFull(); }
+    else if (id === 'cpv' || id === 'haptic' || id === 'music' || id === 'sfx') settingsAdjust(i, 0);
     else if (id === 'back') { state = 'title'; menuSel = 0; }
     else settingsAdjust(i, 0);
   } else if (state === 'slots') {
@@ -4080,8 +4159,7 @@ cv.addEventListener('pointerdown', e => {
   if (state === 'restore') { toWin(); return; }
   if (state === 'transfer') { startMission(); return; }
   if (state === 'paused') {
-    const c = cellAt(e);
-    for (const m of menuHit) if (c.row >= m.row0 && c.row < m.row1 && c.col >= m.col0 && c.col < m.col1) { menuSel = m.i; menuActivate(m.i); return; }
+    menuTap(cellAt(e));
     return;
   }
   if (state === 'play') {
@@ -4101,14 +4179,38 @@ cv.addEventListener('pointerdown', e => {
     return;
   }
   if (state === 'title' && logoTap(e)) return;
-  const c = cellAt(e);
-  for (const m of menuHit) if (c.row >= m.row0 && c.row < m.row1 && c.col >= m.col0 && c.col < m.col1) { menuSel = m.i; menuActivate(m.i); return; }
+  menuTap(cellAt(e));
 });
 function ptrUp(e) { const b = activePtr.get(e.pointerId); if (b) { activePtr.delete(e.pointerId); press(b, false); } }
 cv.addEventListener('pointerup', ptrUp);
 cv.addEventListener('pointercancel', ptrUp);
 cv.addEventListener('contextmenu', e => e.preventDefault());
 
+const menuN = () => state === 'paused' ? 2 : state === 'dev' ? devMenu().length : state === 'title' ? titleMenu().length : state === 'settings' ? settingsMenu().length : state === 'slots' ? 4 : (state === 'credits' || state === 'scores' || state === 'ending') ? 1 : state === 'win' ? winMenu().length : state === 'over' ? overMenu().length : 2;
+// touch menus: the fingertip is too coarse to pick a row directly. UP / DOWN buttons move the > marker; a tap on the marked row runs it (a tap on another row only marks it).
+let navHit = [];
+const TOUCHUI = () => (navigator.maxTouchPoints || 0) > 0;
+const NAV_STATES = ['title', 'settings', 'slots', 'dev', 'win', 'over', 'paused'];
+function drawNav() {
+  navHit = [];
+  if (!TOUCHUI() || !NAV_STATES.includes(state) || H > W || !menuHit.length || menuN() < 2) return;
+  const w = 9, h = 3, col = Math.min(Math.max(...menuHit.map(m => m.col1)) + 3, COLS - w - SX - 1), r0 = Math.min(menuHit[0].row0, VROWS - 2 * h - 3);
+  gbox(col, r0, w, h, 0); gtext('/\\', col + 3, r0 + 1, 1);
+  gbox(col, r0 + h + 1, w, h, 0); gtext('\\/', col + 3, r0 + h + 2, 1);
+  navHit.push({ col0: col, col1: col + w, row0: r0, row1: r0 + h, d: -1 }, { col0: col, col1: col + w, row0: r0 + h + 1, row1: r0 + 2 * h + 1, d: 1 });
+}
+function navTap(c) {
+  for (const m of navHit) if (c.row >= m.row0 && c.row < m.row1 && c.col >= m.col0 && c.col < m.col1) { const n = menuN(); menuSel = (menuSel + m.d + n) % n; sfx('select'); return true; }
+  return false;
+}
+function menuTap(c) {
+  if (navTap(c)) return true;
+  for (const m of menuHit) if (c.row >= m.row0 && c.row < m.row1 && c.col >= m.col0 && c.col < m.col1) {
+    if (!TOUCHUI() || menuSel === m.i) { menuSel = m.i; menuActivate(m.i); } else { menuSel = m.i; sfx('select'); }
+    return true;
+  }
+  return false;
+}
 window.addEventListener('keydown', e => {
   if (e.repeat) return;
   const k = e.key;
@@ -4138,7 +4240,7 @@ window.addEventListener('keydown', e => {
     return;
   }
   if (state === 'settings' && (k === 'ArrowLeft' || k === 'ArrowRight')) { settingsAdjust(menuSel, k === 'ArrowRight' ? 1 : -1); return; }
-  const n = state === 'paused' ? 2 : state === 'dev' ? devMenu().length : state === 'title' ? titleMenu().length : state === 'settings' ? settingsMenu().length : state === 'slots' ? 4 : (state === 'credits' || state === 'scores' || state === 'ending') ? 1 : state === 'win' ? winMenu().length : state === 'over' ? overMenu().length : 2;
+  const n = menuN();
   if (k === 'ArrowDown') menuSel = (menuSel + 1) % n;
   if (k === 'ArrowUp') menuSel = (menuSel + n - 1) % n;
   if (k === 'Enter' || k === ' ') menuActivate(menuSel);
@@ -4149,15 +4251,17 @@ window.addEventListener('keyup', e => {
   if (k === 'x' || k === 'f' || k === 'Enter' || k === 'ArrowRight') press('shoot', false);
 });
 function audioHold(on) {   // leaving the app: silence everything (Web Audio + the iOS keep-alive element); coming back: resume
-  try { if (AU.ctx) { if (on) AU.ctx.suspend(); else AU.ctx.resume(); } } catch (e) {}
+  try { if (AU.ctx) { if (on) { const p = AU.ctx.suspend(); if (p && p.catch) p.catch(() => {}); } else { audioResume(); setTimeout(audioKick, 800); } } } catch (e) {}
   try { if (AU.keep) { if (on) AU.keep.pause(); else AU.keep.play().catch(() => {}); } } catch (e) {}
 }
+function restoreGraphics() { try { pruneStrips(); scaleKey = ''; applyScale(); } catch (e) {} }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && state === 'play') pauseGame();
   audioHold(document.hidden);
+  if (!document.hidden) restoreGraphics();
 });
 window.addEventListener('pagehide', () => { if (state === 'play') pauseGame(); audioHold(true); });
-window.addEventListener('pageshow', () => { if (!document.hidden) audioHold(false); });
+window.addEventListener('pageshow', () => { if (!document.hidden) { audioHold(false); restoreGraphics(); } });
 // iOS: no text-selection loupe / callout / magnifier when a finger is held down, no pinch or double-tap zoom
 cv.addEventListener('touchstart', e => e.preventDefault(), { passive: false });
 cv.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
@@ -4175,7 +4279,7 @@ function showErr(e) {   // a crash must never freeze the game silently: show it 
   document.body.appendChild(d); setTimeout(() => { d.remove(); errShown = false; }, 8000);
 }
 window.addEventListener('error', ev => showErr(ev.error || ((ev.message || 'error') + ' @' + String(ev.filename || '').split('/').pop() + ':' + ev.lineno + ':' + ev.colno)));
-window.addEventListener('unhandledrejection', ev => showErr('promise: ' + (ev.reason && (ev.reason.stack || ev.reason.message) || ev.reason)));
+window.addEventListener('unhandledrejection', ev => { const m = String(ev.reason && (ev.reason.message || ev.reason) || ''); if (/audio device|AudioContext|operation was aborted|interrupted/i.test(m)) { ev.preventDefault(); return; } showErr('promise: ' + (ev.reason && (ev.reason.stack || ev.reason.message) || ev.reason)); });
 function frame(now) {
   requestAnimationFrame(frame);
   try {
